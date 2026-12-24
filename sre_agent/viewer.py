@@ -29,7 +29,7 @@ def status(_: str = Depends(session)):
     try:
         return json.loads(SNAPSHOT.read_text())
     except (OSError, ValueError):
-        return {"time": 0, "status": None, "found": [], "incidents": [], "activity": []}
+        return {"time": 0, "status": None, "found": [], "incidents": [], "activity": [], "trends": {}}
 
 
 app.get("/api/status")(status)

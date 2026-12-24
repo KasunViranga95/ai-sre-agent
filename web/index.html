@@ -3,21 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="An AI SRE agent that watches an application and its database, explains problems and proposes safe actions.">
+<meta name="description" content="An AI SRE agent that watches an application and its database, explains problems, runs approved workarounds and writes the root cause analysis.">
 <title>AI SRE Agent</title>
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
 </head>
 <body>
-<header>
-  <h1>AI SRE Agent</h1>
-  <span id="mode" class="tag"></span>
-  <span class="space"></span>
-  <span id="fresh" class="quiet"></span>
-  <button id="logout" class="plain" hidden>Sign out</button>
-</header>
-<main id="main" aria-live="polite"><p class="quiet">Loading…</p></main>
+<aside id="side" hidden>
+  <div class="brand"><img src="icon.svg" alt="" width="34" height="34"><div><strong>AI SRE Agent</strong><span id="mode"></span></div></div>
+  <nav id="nav" aria-label="Sections"></nav>
+  <div class="foot"><span id="fresh"></span><button id="logout" class="plain small">Sign out</button></div>
+</aside>
+<div id="page">
+  <div id="alert" role="alert" hidden></div>
+  <main id="main"><p class="quiet">Loading…</p></main>
+</div>
 <dialog id="dialog"></dialog>
 <noscript>This page needs JavaScript.</noscript>
 </body>

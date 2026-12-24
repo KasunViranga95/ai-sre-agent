@@ -8,7 +8,7 @@
 | Text in the data tries to instruct the model (prompt injection) | The agent reads metrics and alert names only, not logs or app data. Even a fooled model can only name a listed action |
 | The console is broken into | It holds no root access. The runner still enforces order, limits and the kill switch. An intruder could request listed actions, including a stop |
 | Someone attacks the public demo | Separate container: no outbound internet, no keys, no runner socket, read-only disk, memory and CPU limits |
-| The public demo leaks private details | The snapshot copies named fields only. Evidence, alert names, versions, messages and disk use stay private |
+| The public demo leaks private details | The snapshot copies named fields only. Public reports leave out measurements and operator names. Evidence, alert names, versions, messages and disk use stay private |
 | Another website uses an operator's session | Strict same-site cookie, a required request header, and a check of the host name |
 | Password guessing | 10 tries per address in 5 minutes, slow password hashing, console on the VPN only |
 | Script injection in the page | Text is never inserted as HTML, and the content security policy allows only the site's own files |

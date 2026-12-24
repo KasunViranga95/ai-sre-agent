@@ -17,7 +17,7 @@ def scene(name):
 @pytest.mark.parametrize("name,kind,action", [
     ("healthy", "healthy", None), ("database_down", "database_down", "start_database"), ("maintenance", "planned_stop", None),
     ("starting", "starting", None),
-    ("bad_release", "bad_release", None), ("out_of_memory", "out_of_memory", None), ("unhealthy", "app_unhealthy", "restart_app"),
+    ("bad_release", "bad_release", None), ("out_of_memory", "out_of_memory", "restart_app"), ("unhealthy", "app_unhealthy", "restart_app"),
     ("low_memory", "memory_low", None), ("blind", "cannot_tell", None)])
 def test_rules(name, kind, action):
     found = by_rules(scene(name))
@@ -111,4 +111,4 @@ def test_monitoring_wins_as_soon_as_it_sees_the_database(monkeypatch, metric, st
     from sre_agent import facts
     monkeypatch.setattr(facts, "_get", lambda url: [])
     monkeypatch.setattr(facts, "_value", lambda q: metric if q == "oracledb_up" else None)
-    assert facts.collect(False, starting).database_starting is expected
+    assert facts.collect(False, {"database": {"starting": starting}}).database_starting is expected

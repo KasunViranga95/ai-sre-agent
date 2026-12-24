@@ -32,7 +32,7 @@ ACTIONS = {a.name: a for a in (
     Action("stop_app", "Stop application", "Takes this environment offline.", _ENV, True),
     Action("restart_app", "Restart application", "Replaces copies one at a time.", _ENV),
     Action("scale_app", "Scale production", "Changes the number of production copies.", {"replicas": (1, 2, 3)}),
-    Action("start_database", "Start database", "Starts Oracle, shared by production and dev."),
+    Action("start_database", "Start database", "Starts Oracle, shared by production and dev. Restarts its service if that is stuck."),
     Action("stop_database", "Stop database", "Shuts Oracle down cleanly. The app must be stopped first.", {}, True),
     Action("start_all", "Start everything", "Database, then production, dev and the backup timer."),
     Action("stop_all", "Stop everything", "Backup timer, both app environments, then the database.", {}, True),

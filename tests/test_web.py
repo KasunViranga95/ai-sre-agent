@@ -97,3 +97,18 @@ def test_public_snapshot_holds_only_named_fields(console, tmp_path):
 
 def test_logins_are_limited(viewer):
     assert [sign_in(viewer, "demo", "wrong") for _ in range(11)][-1] == 429
+
+
+def test_a_workaround_must_match_its_incident(console):
+    from sre_agent import console as c
+    c.watcher.refresh()
+    c.watcher.refresh()
+    i = c.watcher.view["incidents"][0]
+    assert i["workaround"]["action"] == "start_database"
+    sign_in(console, "admin", "correct horse")
+    ask = {"params": {}, "incident": i["id"], "proposed": True}
+    assert console.post("/api/actions", json={**ask, "action": "start_all"}, headers=H).status_code == 409
+    assert console.post("/api/actions", json={**ask, "action": "start_database", "incident": 999}, headers=H).status_code == 409
+    assert not [m for m in console.sent if m["op"] == "run"]
+    assert console.post("/api/actions", json={**ask, "action": "start_database"}, headers=H).status_code == 200
+    assert c.phase(c.watcher.store.get(i["id"])) in ("working", "failed")

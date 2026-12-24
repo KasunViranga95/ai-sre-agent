@@ -16,10 +16,20 @@ It runs against a live system: a Spring Boot ERP on Kubernetes (k3s) with an Ora
 | `demo` | `demo-readonly` |
 | `recruiter` | `recruiter-readonly` |
 
-Then open **Try the safety gate** and try to make the agent do something dangerous. The demo shows the real
-system's status, and nothing on it can change that system.
+Then open **Simulator**: break a made-up system, start the suggested workaround, read the root cause report, and try to
+make the agent do something dangerous. The other pages show the real system, and nothing in the demo can change it.
 
-![The safety gate refusing "delete the database"](docs/img/safety-gate.png)
+![Overview of the live system](docs/img/overview.png)
+
+When something breaks, the agent says so at once and suggests what to do:
+
+![A problem with its suggested workaround](docs/img/problem.png)
+
+Every incident ends with a report:
+
+![Incident report with root cause and timeline](docs/img/report.png)
+
+*Screenshots show a simulated crash.*
 
 ## What it does
 
@@ -27,6 +37,9 @@ system's status, and nothing on it can change that system.
 |---|---|
 | **Monitor** | Reads Prometheus and Alertmanager every 30 seconds, including alerts that are muted because their cause is already firing |
 | **Diagnose** | Fixed rules find the root cause. Claude explains it in more depth and answers questions, if an API key is set |
+| **Alert** | Opens an incident after two failed checks and shows it on every page |
+| **Work around** | Suggests a workaround for each problem. An operator starts it with one button, and the agent checks that it helped |
+| **Report** | Writes what happened, the root cause with its confidence, what is still unknown, a timeline and how to prevent it |
 | **Start, stop, restart, scale** | Application and database, in a safe order: the database never stops under a running app |
 | **Update** | Releases app versions that already passed the dev environment, and updates two monitoring packages |
 | **Record** | Keeps every incident, action and refusal |
@@ -72,11 +85,11 @@ You need Docker.
 docker build -f deploy/Dockerfile --target test -t ai-sre-agent:test . && docker run --rm ai-sre-agent:test
 ```
 
-The 91 tests cover the policy, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
+The 115 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
 
 ## Try it on your computer
 
-This starts the public viewer without any server behind it. The safety gate works fully; the status page stays empty.
+This starts the public viewer without any server behind it. The simulator works fully; the status page stays empty.
 
 ```bash
 docker build -f deploy/Dockerfile --target app -t ai-sre-agent:local . && docker run --rm -p 127.0.0.1:8096:8096 -e INSECURE_COOKIE=1 ai-sre-agent:local uvicorn sre_agent.viewer:app --host 0.0.0.0 --port 8096
@@ -88,7 +101,7 @@ Open <http://localhost:8096>. To install it on a server, see [Operations](docs/o
 
 - Built for one server and one application. Names and ports are settings, but the rules assume this layout.
 - It never repairs anything by itself. That is deliberate: there is one database and no standby.
-- It reads metrics, not logs, so some causes need a person to look further.
+- It reads metrics, not logs. A report therefore states its confidence and lists what a person still has to find out.
 
 ## License
 

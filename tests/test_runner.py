@@ -45,13 +45,13 @@ def do(r, name, **params):
 
 def test_stop_and_start_everything_in_the_right_order(r):
     assert do(r, "stop_all")["ok"] and r._job["ok"]
-    changes = [c for c in r.calls if "scale" in c or c[0] == "systemctl"]
+    changes = [c for c in r.calls if "scale" in c or (c[0] == "systemctl" and c[1] != "is-active")]
     assert changes[0] == ("systemctl", "stop", "erp-backup.timer")
     assert changes[-1] == ("systemctl", "stop", "oracle-free.service")
     assert r.world == {"db": False, "prod": 0, "dev": 0} and r.MAINTENANCE.exists()
     r.calls.clear()
     assert do(r, "start_all")["ok"] and r._job["ok"]
-    changes = [c for c in r.calls if "scale" in c or c[0] == "systemctl"]
+    changes = [c for c in r.calls if "scale" in c or (c[0] == "systemctl" and c[1] != "is-active")]
     assert changes[0] == ("systemctl", "start", "oracle-free.service")
     assert changes[-1] == ("systemctl", "start", "erp-backup.timer")
     assert r.world == {"db": True, "prod": 2, "dev": 1} and not r.MAINTENANCE.exists()
@@ -85,3 +85,13 @@ def test_starting_ends_by_itself(r, monkeypatch, unit, port, age, expected):
     monkeypatch.setattr(r.time, "monotonic", lambda: 10_000)
     monkeypatch.setattr(r, "run", lambda *a, **k: f"{(10_000 - age) * 1_000_000}\n")
     assert r.database_starting() is expected
+
+
+@pytest.mark.parametrize("unit,verb", [("active", "restart"), ("inactive", "start"), ("failed", "start")])
+def test_a_crashed_database_is_restarted(r, monkeypatch, unit, verb):
+    """After a crash systemd still says active, and a plain start would do nothing."""
+    r.world["db"] = False
+    monkeypatch.setattr(r, "unit_state", lambda _: unit)
+    monkeypatch.setattr(r, "run", lambda *a, **_: r.calls.append(a) or r.world.update(db=True) or "")
+    r.start_database()
+    assert r.calls == [("systemctl", verb, r.DB_UNIT)]

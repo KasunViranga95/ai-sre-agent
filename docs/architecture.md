@@ -19,8 +19,27 @@ treated as something that could be tricked. The runner is small, takes a name fr
    While the database is starting, incidents neither open nor close: its monitoring tool can take 5 minutes to reconnect,
    so the runner checks the service and port directly. After 7 minutes, monitoring is believed again.
 4. Claude receives the facts and the rules' result, and returns a diagnosis in a fixed format with at most one proposed repair.
-5. An operator approves the proposal or picks another action.
+5. The page alerts the operator and shows the suggested workaround. The operator starts it or picks another action.
 6. The runner measures the real state, applies the [policy](../sre_agent/policy.py), runs the steps and waits until they have worked.
+7. Two good checks close the incident. If it is still open 10 minutes after the workaround, the agent says that it did not help.
+
+## The report and root cause
+
+[`report.py`](../sre_agent/report.py) builds each report from what was recorded: the facts when the incident began and its timeline.
+It works without the LLM, and Claude's analysis is added when available.
+
+The report keeps three things apart: what was **measured**, the **root cause** with a confidence level, and what is **still unknown**.
+For example, the state of the database service separates a normal stop from a crash:
+
+| Service state | Root cause in the report |
+|---|---|
+| Stopped | Someone stopped it with a normal command. It did not crash |
+| Marked as running, but not answering | Points to a crash or an ended process |
+| Failed | The service could not start or stop |
+
+After a crash the service still counts as running, so a plain start does nothing. The runner restarts it instead.
+
+A workaround request names its incident. The console refuses it if the incident has changed or closed since the page was drawn.
 
 ## Choices
 

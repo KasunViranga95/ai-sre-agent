@@ -162,7 +162,9 @@ def scale_app(replicas):
 
 
 def start_database():
-    run("systemctl", "start", DB_UNIT, timeout=620)
+    # After a crash the service still counts as active, and a plain start would do nothing.
+    stuck = unit_state(DB_UNIT) == "active" and not database_up()
+    run("systemctl", "restart" if stuck else "start", DB_UNIT, timeout=920)
     for _ in range(30):
         if database_up():
             return
@@ -275,7 +277,8 @@ def handle(msg):
     if op == "state":
         s = measure()
         return {"ok": True, "state": vars(s), "job": dict(_job), "history": audit_rows()[-40:],
-                "backup_timer": unit_state(BACKUP + ".timer") == "active", "database_starting": database_starting()}
+                "backup_timer": unit_state(BACKUP + ".timer") == "active", "server_minutes_up": round(time.monotonic() / 60),
+                "database": {"service": unit_state(DB_UNIT), "listening": s.database_up, "starting": database_starting()}}
     return {"ok": False, "message": "Unknown request."}
 
 

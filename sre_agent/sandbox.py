@@ -1,7 +1,9 @@
 """Made-up situations for trying the agent safely. It runs the real rules and the real policy on invented data."""
 from __future__ import annotations
 
-from . import policy
+import time
+
+from . import policy, report
 from .diagnose import by_rules
 from .facts import AppFacts, Facts
 
@@ -38,9 +40,33 @@ SCENARIOS = {
 }
 
 
+def example(d, facts, state):
+    """The incident this situation would create, its workaround and the report after it, with made-up times."""
+    rule, now = d.model_dump(), time.time()
+    plan = report.workaround(rule)
+    verdict = policy.evaluate(plan["action"], plan["params"], state) if plan["action"] else None
+    events = [(0, "opened", f"Problem confirmed by two checks: {d.title}")]
+    if verdict and verdict.allowed:
+        events += [(70, "started", f"An operator started the workaround: {plan['title']}"),
+                   (124, "done", f"{plan['title']} finished in 54 seconds. Waiting for monitoring to confirm"),
+                   (190, "resolved", "Two checks confirmed recovery")]
+    elif verdict:
+        events += [(70, "refused", f"The safety gate refused {plan['title']}: {verdict.reason}")]
+    start = now - 200
+    incident = {"id": 0, "opened": start, "resolved": start + 190 if events[-1][1] == "resolved" else None, "rule": rule, "ai": None,
+                "facts": facts.model_dump(), "events": [{"time": start + t, "kind": k, "text": x, "public": x} for t, k, x in events]}
+    return {"workaround": plan, "allowed": verdict.allowed if verdict else None, "reason": verdict.reason if verdict else "",
+            "report": report.build(incident)}
+
+
 def listing():
-    return [{"id": k, "title": title, "diagnosis": [d.model_dump() for d in by_rules(facts)],
-             "facts": facts.model_dump(exclude={"time"})} for k, (title, facts, _) in SCENARIOS.items()]
+    out = []
+    for key, (title, facts, state) in SCENARIOS.items():
+        found = by_rules(facts)
+        problem = found[0].kind not in ("healthy", "planned_stop", "starting")
+        out.append({"id": key, "title": title, "diagnosis": [d.model_dump() for d in found],
+                    "example": example(found[0], facts, state) if problem else None})
+    return out
 
 
 def check(scenario, action, params):

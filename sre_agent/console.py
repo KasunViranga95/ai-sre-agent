@@ -13,9 +13,9 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from . import policy
+from . import policy, report
 from .diagnose import Claude, by_rules
-from .facts import Facts, collect
+from .facts import Facts, collect, trends
 from .store import Store
 from .web import check_password, make_app
 
@@ -39,6 +39,22 @@ def runner(**msg) -> dict:
         return {"ok": False, "message": "The runner is not answering."}
 
 
+def phase(incident: dict) -> str:
+    """Where an incident stands: open, working, checking, failed or resolved."""
+    if incident["resolved"]:
+        return "resolved"
+    last = next((e["kind"] for e in reversed(incident["events"]) if e["kind"] in ("started", "done", "failed", "not_fixed")), None)
+    return {"started": "working", "done": "checking", "failed": "failed", "not_fixed": "failed"}.get(last, "open")
+
+
+def describe(incident: dict) -> dict:
+    """An incident as the page needs it, with its workaround and report."""
+    advice = incident["ai"] if incident["ai"] and incident["ai"]["action"] else incident["rule"]
+    return {k: incident[k] for k in ("id", "opened", "resolved", "rule", "ai")} | {
+        "phase": phase(incident), "workaround": report.workaround(advice),
+        "report": report.build(incident), "public_report": report.build(incident, public=True)}
+
+
 def public_view(view: dict) -> dict:
     """Copy only named fields. New data stays private until someone adds it here."""
     f = view["facts"]
@@ -52,7 +68,9 @@ def public_view(view: dict) -> dict:
                    **{e: {k: f[e][k] for k in ("healthy", "wanted", "ready")} for e in policy.ENVS}},
         "found": [{k: d[k] for k in fixed} for d in view["found"]],
         "incidents": [{"id": i["id"], "opened": i["opened"], "resolved": i["resolved"],
-                       "rule": {k: i["rule"][k] for k in fixed}, "ai": None} for i in view["incidents"]],
+                       "rule": {k: i["rule"][k] for k in fixed}, "phase": i["phase"], "workaround": i["workaround"],
+                       "report": i["public_report"]} for i in view["incidents"]],
+        "trends": view["trends"],
         "activity": [{"time": a["time"], "event": a["event"], "title": a["title"], "ok": a["ok"]} for a in view["activity"]],
     }
 
@@ -68,16 +86,16 @@ class Watcher:
         with self.lock:
             r = runner(op="state")
             state = r.get("state") or {}
-            self.facts = collect(bool(state.get("maintenance")), bool(r.get("database_starting")))
+            self.facts = collect(bool(state.get("maintenance")), r)
             found = by_rules(self.facts)
-            opened = self.store.update(found)
+            opened = self.store.update(found, facts=self.facts.model_dump_json())
             activity = [{"time": a["time"], "event": a["event"], "ok": a.get("ok"), "by": a.get("by"), "message": a.get("message"),
                          "seconds": a.get("seconds"), "params": a.get("params"),
                          "title": policy.ACTIONS[a["action"]].title if a["action"] in policy.ACTIONS else "Unknown action"}
                         for a in reversed(r.get("history") or [])]
             self.view = {
                 "time": time.time(), "facts": self.facts.model_dump(), "found": [d.model_dump() for d in found],
-                "incidents": self.store.latest(), "activity": activity, "ai_enabled": self.claude.enabled,
+                "incidents": [describe(i) for i in self.store.latest()], "trends": trends(), "activity": activity, "ai_enabled": self.claude.enabled,
                 "job": r.get("job"), "runner_ok": bool(r.get("ok")), "backup_timer": r.get("backup_timer"),
                 "verdicts": self.verdicts(state) if state else {},
             }
@@ -91,6 +109,24 @@ class Watcher:
             better = self.claude.explain(self.facts, d)
             if better:
                 self.store.add_ai(incident_id, better)
+
+    def follow(self, incident_id: int, job_id: int, title: str):
+        """Record how a workaround ended, then look again at once."""
+        for _ in range(900):
+            time.sleep(2)
+            r = runner(op="state")
+            done = r.get("job") or {}
+            if r.get("ok") and not (done.get("id") == job_id and done.get("running")):
+                break
+        else:
+            done = {}
+        if done.get("id") != job_id:       # the runner restarted: its audit file still knows
+            done = next((a for a in reversed(r.get("history") or []) if a.get("id") == job_id and a["event"] == "finished"), {})
+        if done.get("ok"):
+            self.store.event(incident_id, "done", f"{title} finished in {done.get('seconds', 0):.0f} seconds. Waiting for monitoring to confirm")
+        else:
+            self.store.event(incident_id, "failed", f"{title} failed: {done.get('message') or 'no result'}", f"{title} failed")
+        self.refresh()
 
     @staticmethod
     def verdicts(state):
@@ -127,6 +163,7 @@ class ActionRequest(BaseModel):
     params: dict[str, str | int] = Field(default_factory=dict, max_length=4)
     confirm: str = Field(default="", max_length=40)
     proposed: bool = False
+    incident: int | None = None
 
 
 class Question(BaseModel):
@@ -142,6 +179,9 @@ watcher: Watcher | None = None
 async def lifespan(_app):
     global watcher
     watcher = Watcher(Store(DATA / "agent.db"), Claude())
+    for i in watcher.store.latest():
+        if phase(i) == "working":
+            watcher.store.event(i["id"], "failed", "The console restarted during the workaround. See Activity for its result")
     threading.Thread(target=watcher.loop, daemon=True).start()
     yield
 
@@ -157,9 +197,21 @@ def act(body: ActionRequest, user: str = Depends(session)):
     action = policy.ACTIONS.get(body.action)
     if action and action.causes_outage and body.confirm != "STOP":
         raise HTTPException(400, "Type STOP to confirm.")
+    incident = watcher.store.get(body.incident) if body.incident else None
+    if body.incident:
+        plan = describe(incident)["workaround"] if incident and not incident["resolved"] else {}
+        if (plan.get("action"), plan.get("params")) != (body.action, body.params):
+            raise HTTPException(409, "This incident has changed. Look at it again before you act.")
     by = "agent proposal, approved by operator" if body.proposed else "operator"
     log.info("%s asked for %s", user, body.action if action else "an unknown action")
     result = runner(op="run", action=body.action, params=body.params, by=by)
+    if incident:
+        title = describe(incident)["workaround"]["title"]
+        if result.get("ok"):
+            watcher.store.event(incident["id"], "started", f"{user} started the workaround: {title}", f"An operator started the workaround: {title}")
+            threading.Thread(target=watcher.follow, args=(incident["id"], result.get("id"), title), daemon=True).start()
+        else:
+            watcher.store.event(incident["id"], "refused", f"The safety gate refused {title}: {result.get('message')}", f"The safety gate refused: {title}")
     if not result.get("ok"):
         raise HTTPException(409, result.get("message", "Refused."))
     return result

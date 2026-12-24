@@ -6,10 +6,30 @@ function el(tag, props = {}, ...kids) {
   n.append(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
   return n;
 }
+function svg(tag, attrs = {}, ...kids) {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  n.append(...kids);
+  return n;
+}
+const ICONS = {
+  Overview: "M4 13h7V4H4zM13 20h7v-9h-7zM4 20h7v-4H4zM13 8h7V4h-7z", Incidents: "M12 4 3 20h18zM12 10v4M12 17v.1", Activity: "M12 7v5l3 2M12 3a9 9 0 1 0 9 9M21 4v5h-5",
+  Controls: "M5 4v6M5 14v6M12 4v2M12 10v10M19 4v10M19 18v2M3 12h4M10 8h4M17 16h4", Simulator: "M9 3h6M10 3v6l-6 10a1.5 1.5 0 0 0 1.4 2h13.2a1.5 1.5 0 0 0 1.4-2L14 9V3M7.5 15h9",
+  "How it works": "M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6zM9 12l2 2 4-4", ok: "M5 12.5l4.5 4.5L19 7.5", app: "M3 5h18v14H3zM3 9h18M6.5 7v.1", db: "M4 6c0-4 16-4 16 0s-16 4-16 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0", pause: "M9 5v14M15 5v14", ask: "M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2M12 18v.1",
+};
+const icon = (name) => svg("svg", { viewBox: "0 0 24 24", class: "icon", "aria-hidden": "true" }, svg("path", { d: ICONS[name] }));
 const p = (text, className = "") => el("p", { textContent: text, className });
+const h2 = (text) => el("h2", { textContent: text });
+const badge = (tone, text) => el("span", { className: "badge " + tone }, el("span", { className: "dot" }), text);
+const btn = (text, onclick, className = "") => el("button", { type: "button", textContent: text, onclick, className });
+const list = (items) => el("ul", {}, items.map((t) => el("li", { textContent: t })));
 const when = (t) => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const span = (s) => s < 90 ? `${Math.max(1, Math.round(s))} seconds` : s < 5400 ? `${Math.round(s / 60)} minutes` : `${(s / 3600).toFixed(1)} hours`;
 const ENV = { prod: "Production", dev: "Dev" };
-let me, view, rules, scenes, tab = "Overview", scene = "database_down", timer;
+const PHASE = { open: ["bad", "Open"], working: ["warn", "Workaround running"], checking: ["warn", "Checking recovery"], failed: ["bad", "Workaround did not solve it"], resolved: ["good", "Resolved"] };
+let me, view, rules, scenes, tab = "Overview", scene = "database_down", sim = null, timer, simTimer;
+const prompted = new Set();
 
 async function api(path, body) {
   const r = await fetch("/api/" + path, body === undefined ? {} : {
@@ -21,7 +41,7 @@ async function api(path, body) {
 }
 
 function loginPage() {
-  $("logout").hidden = true; $("fresh").textContent = "";
+  $("side").hidden = true; $("alert").hidden = true; $("dialog").close();
   const name = el("input", { id: "name", autocomplete: "username", required: true });
   const pass = el("input", { id: "pass", type: "password", autocomplete: "current-password", required: true });
   const error = el("p", { className: "no", role: "alert" });
@@ -29,138 +49,240 @@ function loginPage() {
   const form = el("form", { onsubmit: (e) => { e.preventDefault(); send(); } },
     el("label", { htmlFor: "name", textContent: "Name" }), name, el("label", { htmlFor: "pass", textContent: "Password" }), pass, error,
     el("p", { className: "row" }, el("button", { textContent: "Sign in" })));
-  const demo = me.demo_accounts.map((a) => el("button", { type: "button", className: "plain", textContent: `Sign in as ${a.username}`,
-    onclick: () => { name.value = a.username; pass.value = a.password; send(); } }));
-  $("main").replaceChildren(el("div", { className: "card login" }, el("h2", { textContent: "Sign in" }),
-    p(me.operator ? "Operator console. Actions here change the real system." : "This public demo is read-only. It shows a real system but cannot change it."),
-    demo.length && el("div", { className: "row" }, demo), form));
+  const demo = me.demo_accounts.map((a) => btn(`Sign in as ${a.username}`, () => { name.value = a.username; pass.value = a.password; send(); }, "plain"));
+  $("main").replaceChildren(el("div", { className: "card login" },
+    el("div", { className: "brand" }, el("img", { src: "icon.svg", alt: "", width: 40, height: 40 }), el("h1", { textContent: "AI SRE Agent" })),
+    p(me.operator ? "Operator console. Actions here change the real system." : "Watches a real application and its database, finds the cause of problems and writes the report. This public demo is read-only.", "quiet"),
+    demo.length ? el("div", { className: "row" }, demo) : null, form));
 }
 
-function tile(title, good, text, note) {
-  return el("div", { className: "card " + good }, p(title, "quiet"), el("div", { className: "big" }, el("span", { className: "dot" }), text), note && p(note, "quiet"));
-}
-function appTile(env, s) {
-  const a = s[env], note = a.wanted === null ? "" : `${a.ready ?? 0} of ${a.wanted} copies ready`;
-  if (a.wanted === 0) return tile(ENV[env], "", "Stopped", note);
-  return tile(ENV[env], a.healthy === null ? "warn" : a.healthy ? "good" : "bad", a.healthy === null ? "Unknown" : a.healthy ? "Working" : "Not healthy", note);
-}
-function diagnosis(d, extra) {
-  return el("div", { className: "card" }, el("h3", { textContent: d.title }), p(d.summary),
-    d.evidence?.length ? el("ul", {}, d.evidence.map((e) => el("li", { textContent: e }))) : null,
-    d.next_step && p("Next step: " + d.next_step), extra);
-}
+// ---------------------------------------------------------------- shared pieces
+
 const titleOf = (name) => rules.actions.find((a) => a.name === name)?.title ?? name;
-function proposal(d) {
-  if (!d.action) return null;
-  const label = `${titleOf(d.action)}${d.env ? " (" + ENV[d.env] + ")" : ""}`;
-  if (!me.operator) return p(`Proposed action: ${label}. An operator must approve it.`, "quiet");
-  const params = d.params ?? (["start_app", "stop_app", "restart_app"].includes(d.action) ? { env: d.env } : {});
-  return el("button", { textContent: "Approve: " + label, onclick: () => confirmAction(d.action, params, true) });
+const openIncidents = () => view.incidents.filter((i) => !i.resolved);
+
+function tone(s, env) {
+  const a = s[env];
+  if (a.wanted === 0) return ["", "Stopped"];
+  return a.healthy === null ? ["warn", "Unknown"] : a.healthy ? ["good", "Working"] : ["bad", "Not healthy"];
 }
+function dbTone(s) {
+  if (s.database_starting) return ["warn", "Starting"];
+  if (s.database_up === null) return ["warn", "Unknown"];
+  return s.database_up ? ["good", "Working"] : s.maintenance ? ["", "Stopped"] : ["bad", "Down"];
+}
+const node = (name, glyph, [t, text], note) => el("div", { className: "node " + t }, icon(glyph), el("div", {}, el("strong", { textContent: name }), el("span", { className: "quiet small-text", textContent: note })), badge(t, text));
+
+function systemMap(s) {
+  const copies = (e) => s[e].wanted === null ? "Copies unknown" : `${s[e].ready ?? 0} of ${s[e].wanted} copies ready`;
+  const on = (e) => s.database_up && s[e].healthy && s[e].wanted ? "on" : "";
+  return el("div", { className: "card map" },
+    el("div", { className: "apps" }, node("Production", "app", tone(s, "prod"), copies("prod")), node("Dev", "app", tone(s, "dev"), copies("dev"))),
+    svg("svg", { viewBox: "0 0 44 100", preserveAspectRatio: "none", class: "links", "aria-hidden": "true" }, svg("path", { d: "M0 24C22 24 22 50 44 50", class: on("prod") }), svg("path", { d: "M0 76C22 76 22 50 44 50", class: on("dev") })),
+    node("Oracle database", "db", dbTone(s), "Shared by both"));
+}
+
+function trend(title, points) {
+  const card = el("div", { className: "card" }, el("div", { className: "label", textContent: title }));
+  if (!points?.length) { card.append(p("No data yet.", "quiet")); return card; }
+  const W = 600, H = 120, x = (i) => (points.length < 2 ? 0 : (i / (points.length - 1)) * W), y = (v) => H - (Math.min(100, v) / 100) * H;
+  const path = points.map(([, v], i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join("");
+  const cross = svg("line", { class: "cross", y1: 0, y2: H, visibility: "hidden" }), tip = el("div", { className: "tip", hidden: true });
+  const top = Math.max(...points.map((q) => q[1]));
+  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", tabindex: 0, "aria-label": `${title} for the last hour. Now ${Math.round(points.at(-1)[1])}%, highest ${Math.round(top)}%.` },
+    ...[0, 50, 100].map((v) => svg("line", { class: "gridline", x1: 0, x2: W, y1: y(v), y2: y(v) })), svg("path", { class: "area", d: `${path}L${W} ${H}L0 ${H}Z` }), svg("path", { class: "line", d: path }), cross);
+  let at = points.length - 1;
+  const show = (i) => { at = Math.max(0, Math.min(points.length - 1, i)); cross.setAttribute("x1", x(at)); cross.setAttribute("x2", x(at)); cross.setAttribute("visibility", "visible"); tip.hidden = false; tip.style.left = `${Math.min(88, Math.max(12, (x(at) / W) * 100))}%`; tip.textContent = `${Math.round(points[at][1])}% at ${new Date(points[at][0] * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`; };
+  const hide = () => { tip.hidden = true; cross.setAttribute("visibility", "hidden"); };
+  s.addEventListener("pointermove", (e) => { const r = s.getBoundingClientRect(); show(Math.round(((e.clientX - r.left) / r.width) * (points.length - 1))); });
+  s.addEventListener("pointerleave", hide); s.addEventListener("blur", hide); s.addEventListener("focus", () => show(at));
+  s.addEventListener("keydown", (e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); show(at + d); } });
+  card.append(el("div", { className: "figure", textContent: `${Math.round(points.at(-1)[1])}%` }), el("div", { className: "chart" }, s, tip),
+    el("div", { className: "axis" }, el("span", { textContent: "1 hour ago" }), el("span", { textContent: `Scale 0 to 100%, highest ${Math.round(top)}%` }), el("span", { textContent: "Now" })));
+  return card;
+}
+
+function steps(phase, refused) {
+  const at = { open: 0, working: 1, checking: 2, failed: 2, resolved: 4 }[phase];
+  return el("ol", { className: "steps" }, ["Problem found", "Workaround running", "Checking recovery", "Resolved"].map((t, i) =>
+    el("li", { textContent: refused && i === 1 ? "Refused by the safety gate" : phase === "failed" && i === 2 ? "Not solved" : t, className: (refused && i === 1) || (phase === "failed" && i === 2) ? "fail" : i < at || phase === "resolved" ? "done" : i === at ? "now" : "" })));
+}
+
+/** The suggested workaround, with a button for whoever may use it. */
+function planBox(plan, phase, button) {
+  return el("div", { className: "plan" }, el("p", { className: "label", textContent: "Suggested workaround" }), el("h3", { textContent: plan.title }), plan.text && p(plan.text),
+    plan.steps.length ? list(plan.steps) : null, button && ["open", "failed"].includes(phase) ? el("div", { className: "row" }, button) : null);
+}
+
+function startButton(i, close) {
+  if (!i.workaround.action) return me.operator && i.rule.kind === "bad_release" ? btn("Choose a version", () => { close?.(); confirmAction("update_app", {}); }) : null;
+  if (!me.operator) return btn("Try this in the simulator", () => { close?.(); scene = scenes.find((s) => s.diagnosis[0].kind === i.rule.kind)?.id ?? scene; go("Simulator"); }, "plain");
+  const v = view.verdicts[`${i.workaround.action}:${i.workaround.params.env ?? ""}`];
+  const b = btn("Start the workaround", () => { close?.(); confirmAction(i.workaround.action, i.workaround.params, true, i.id); });
+  if (v && !v.allowed && !i.workaround.params.replicas) { b.disabled = true; return [b, p(v.reason, "quiet small-text")]; }
+  return b;
+}
+
+function incidentCard(i, compact) {
+  const [t, text] = PHASE[i.phase], live = !i.resolved;
+  return el("article", { className: `card incident ${i.resolved ? "done" : t === "warn" ? "warn" : "open"}` },
+    el("div", { className: "row" }, el("h3", { className: "grow", textContent: i.rule.title }), badge(t, text)),
+    p(`${when(i.opened)} · ${i.resolved ? "lasted " + span(i.resolved - i.opened) : "open for " + span(Date.now() / 1000 - i.opened)}`, "quiet small-text"),
+    p((i.ai ?? i.rule).summary), live && steps(i.phase), live && !compact && planBox(i.workaround, i.phase, startButton(i)),
+    el("div", { className: "row" }, btn(live ? "View report so far" : "View report and root cause", () => showReport(i.report), "plain small")));
+}
+
+// ---------------------------------------------------------------- report
+
+function reportText(r) {
+  const out = [`# Incident report: ${r.title}`, "", r.simulated ? "**Simulation. This did not happen on a real system.**\n" : "", `- Started: ${when(r.opened)}`, `- Ended: ${r.resolved ? when(r.resolved) : "still open"}`,
+    r.resolved ? `- Duration: ${span(r.resolved - r.opened)}` : "", "", "## What happened", "", r.what_happened, "", `Impact: ${r.impact}`, "", "## Root cause", "", r.cause, "", `Confidence: ${r.confidence}`, ""];
+  const section = (t, items) => { if (items?.length) out.push(`## ${t}`, "", ...items.map((x) => `- ${x}`), ""); };
+  section("Still unknown", r.unknown); section("Measured when it began", r.measured);
+  if (r.ai) out.push("## Claude's analysis", "", r.ai.summary, "", ...r.ai.evidence.map((x) => `- ${x}`), "");
+  section("Timeline", r.timeline.map((e) => `${clock(e.time)}: ${e.text}`)); out.push("## How it was solved", "", r.fix, ""); section("How to prevent it", r.prevention);
+  return out.filter((x, i) => x !== "" || out[i - 1] !== "").join("\n");
+}
+function showReport(r) {
+  const d = $("dialog"), save = () => {
+    const a = el("a", { href: URL.createObjectURL(new Blob([reportText(r)], { type: "text/markdown" })), download: `incident-${r.simulated ? "simulation" : r.id}.md` });
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+  open(true, el("div", { className: "row" }, badge(r.resolved ? "good" : "bad", r.resolved ? "Resolved" : "Still open"), r.simulated && badge("", "Simulation")), el("h1", { textContent: r.title }),
+    p(`Started ${when(r.opened)}${r.resolved ? ", lasted " + span(r.resolved - r.opened) : ""}`, "quiet"), h2("What happened"), p(r.what_happened), p("Impact: " + r.impact),
+    h2("Root cause"), el("div", { className: "cause" }, el("h3", { textContent: r.cause }), p(`Confidence: ${r.confidence}`, "quiet small-text")),
+    r.unknown.length ? [el("p", { className: "label", textContent: "Still unknown" }), list(r.unknown)] : null,
+    r.ai ? [h2("Claude's analysis"), p(r.ai.summary), list(r.ai.evidence)] : null, r.measured.length ? [h2("Measured when it began"), list(r.measured)] : null,
+    h2("Timeline"), el("ol", { className: "timeline" }, r.timeline.map((e) => el("li", { className: e.kind }, el("time", { textContent: clock(e.time) }), e.text))),
+    h2("How it was solved"), p(r.fix), h2("How to prevent it"), list(r.prevention),
+    el("div", { className: "row buttons" }, btn("Download report", save), btn("Print", () => print(), "plain"), btn("Close", () => d.close(), "plain")));
+}
+function open(wide, ...kids) {
+  const d = $("dialog"); d.className = wide ? "wide" : ""; d.replaceChildren(...kids.flat(2).filter(Boolean)); if (!d.open) d.showModal(); d.scrollTop = 0;
+}
+
+// ---------------------------------------------------------------- pages
 
 const pages = {
   Overview() {
     const s = view.facts ?? view.status;
-    if (!s) return [p("No data yet. The agent checks every 30 seconds.")];
-    return [
-      s.maintenance && el("div", { className: "card" }, el("h3", { textContent: "Maintenance is on" }), p("The system was stopped on purpose, so the agent watches but proposes nothing.")),
-      el("div", { className: "grid" }, appTile("prod", s), appTile("dev", s),
-        s.database_starting ? tile("Database", "warn", "Starting") : tile("Database", s.database_up === null ? "warn" : s.database_up ? "good" : s.maintenance ? "" : "bad", s.database_up === null ? "Unknown" : s.database_up ? "Working" : s.maintenance ? "Stopped" : "Down"),
-        tile("Server", s.monitoring_ok ? "good" : "warn", s.monitoring_ok ? "Working" : "Unknown", s.monitoring_ok ? `CPU ${Math.round(s.cpu_percent ?? 0)}%, memory ${Math.round(s.memory_percent ?? 0)}%` : "Monitoring is not answering")),
-      el("h2", { textContent: "What the agent sees" }), view.found.map((d) => diagnosis(d, proposal(d))),
-      p((view.ai_enabled ?? s.ai_enabled) ? "New incidents are explained by Claude as well as by fixed rules." : "Running on fixed rules. Claude is not connected yet.", "quiet")];
+    if (!s) return [el("h1", { textContent: "Waiting for data" }), p("The agent checks every 30 seconds.")];
+    const now = openIncidents(), first = view.found[0], t = now.length || !["healthy", "planned_stop", "starting", "cannot_tell"].includes(first.kind) ? "bad" : { healthy: "good", planned_stop: "off" }[first.kind] ?? "warn";
+    return [el("section", { className: "card hero" }, el("div", { className: "mark " + t }, icon({ good: "ok", bad: "Incidents", warn: "ask", off: "pause" }[t])), el("div", {}, el("h1", { textContent: first.title }), p(first.summary, "quiet"), t !== "good" && first.next_step ? p(first.next_step) : null)),
+      now.length ? [h2("Needs attention"), now.map((i) => incidentCard(i))] : null,
+      h2("System"), systemMap(s), h2("Server, last hour"), el("div", { className: "two" }, trend("CPU", view.trends?.cpu), trend("Memory", view.trends?.memory)),
+      p((view.ai_enabled ?? s.ai_enabled) ? "Fixed rules find the cause. Claude adds its analysis to each new incident." : "Running on fixed rules. Claude is not connected.", "quiet small-text")];
   },
   Incidents() {
-    if (!view.incidents.length) return [p("No incidents recorded yet.")];
-    return view.incidents.map((i) => {
-      const d = i.ai ?? i.rule;
-      return diagnosis(d, [p(`${when(i.opened)} · ${i.resolved ? "resolved after " + Math.max(1, Math.round((i.resolved - i.opened) / 60)) + " min" : "still open"}${me.operator ? " · explained by " + (i.ai ? "Claude" : "rules") : ""}`, "quiet"),
-        !i.resolved && me.operator && i.ai ? proposal(d) : null]);
-    });
+    return [el("h1", { textContent: "Incidents" }), p("Each incident gets a timeline and a root cause analysis.", "quiet"), h2(`${openIncidents().length} open, ${view.incidents.length - openIncidents().length} resolved`),
+      view.incidents.length ? view.incidents.map((i) => incidentCard(i)) : el("div", { className: "card" }, p("No incidents recorded yet."))];
   },
   Activity() {
-    if (!view.activity.length) return [p("No actions yet.")];
-    return view.activity.filter((a) => a.event !== "started").map((a) => el("div", { className: "card row" },
-      el("div", { className: "grow" }, el("h3", { textContent: a.title + (a.params?.env ? ` (${ENV[a.params.env]})` : "") }), p([when(a.time), a.by, a.message].filter(Boolean).join(" · "), "quiet")),
-      el("span", { className: "verdict " + (a.event === "finished" && a.ok ? "yes" : "no"), textContent: a.event === "refused" ? "Refused by policy" : a.ok ? "Done" : "Failed" })));
+    const rows = view.activity.filter((a) => a.event !== "started");
+    return [el("h1", { textContent: "Activity" }), p("Every action, and every request the safety gate refused.", "quiet"), h2("Latest"), rows.length ? el("div", { className: "card" }, el("ol", { className: "timeline" }, rows.map((a) => {
+      const good = a.event === "finished" && a.ok;
+      return el("li", { className: good ? "done" : "failed" }, el("div", { className: "row" }, el("strong", { className: "grow", textContent: a.title + (a.params?.env ? ` (${ENV[a.params.env]})` : "") }), badge(good ? "good" : "bad", a.event === "refused" ? "Refused" : a.ok ? "Done" : "Failed")), p([when(a.time), a.by, a.message].filter(Boolean).join(" · "), "quiet small-text"));
+    }))) : p("No actions yet.")];
   },
   Controls() {
     const row = (a, env) => {
       const v = view.verdicts[`${a.name}:${env}`] ?? { allowed: false, reason: "The runner is not answering." };
-      return el("div", { className: "card row" }, el("div", { className: "grow" }, el("h3", { textContent: a.title + (env ? ` (${ENV[env]})` : "") }), p(v.allowed ? a.effect : v.reason, "quiet")),
-        el("button", { textContent: a.outage ? "Stop…" : "Run…", className: a.outage ? "danger" : "", disabled: !v.allowed, onclick: () => confirmAction(a.name, env ? { env } : {}) }));
+      return el("div", { className: "card" }, el("div", {}, el("h3", { textContent: a.title + (env ? ` (${ENV[env]})` : "") }), p(v.allowed ? a.effect : v.reason, "quiet small-text")),
+        el("button", { textContent: a.outage ? "Stop…" : "Run…", className: "small " + (a.outage ? "danger" : ""), disabled: !v.allowed, onclick: () => confirmAction(a.name, env ? { env } : {}) }));
     };
     const q = el("input", { id: "q", maxLength: 500, placeholder: "Why is production down?" }), out = el("div");
-    return [el("h2", { textContent: "Ask the agent" }),
-      el("form", { onsubmit: async (e) => { e.preventDefault(); out.replaceChildren(p("Thinking…")); try { const d = await api("ask", { text: q.value }); out.replaceChildren(diagnosis(d, proposal(d))); } catch (x) { out.replaceChildren(p(x.message, "no")); } } },
-        el("label", { htmlFor: "q", textContent: "Question or request" }), el("div", { className: "row" }, el("div", { className: "grow" }, q), el("button", { textContent: "Ask" }))), out,
-      el("h2", { textContent: "Actions" }), rules.actions.flatMap((a) => (a.params.env ?? [""]).map((env) => row(a, env)))];
+    const ask = async (e) => { e.preventDefault(); out.replaceChildren(p("Thinking…", "quiet")); try { const d = await api("ask", { text: q.value }); out.replaceChildren(el("div", { className: "card" }, el("h3", { textContent: d.title }), p(d.summary), d.evidence.length ? list(d.evidence) : "", p("Next step: " + d.next_step), d.action ? btn(`Start: ${titleOf(d.action)}`, () => confirmAction(d.action, d.params, true)) : "")); } catch (x) { out.replaceChildren(p(x.message, "no")); } };
+    const group = (title, names) => [h2(title), el("div", { className: "actions" }, rules.actions.filter((a) => names.includes(a.name)).flatMap((a) => (a.params.env ?? [""]).map((env) => row(a, env))))];
+    return [el("h1", { textContent: "Controls" }), p("Everything here changes the real system. The safety gate checks each request.", "quiet"),
+      el("form", { onsubmit: ask }, el("label", { htmlFor: "q", textContent: "Ask the agent" }), el("div", { className: "row" }, el("div", { className: "grow" }, q), el("button", { textContent: "Ask" }))), out,
+      group("Everything", ["start_all", "stop_all", "maintenance_on", "maintenance_off"]), group("Application", ["start_app", "stop_app", "restart_app", "scale_app"]), group("Database", ["start_database", "stop_database", "backup_now"]), group("Updates", ["update_app", "update_tools"])];
   },
-  "Try the safety gate"() {
-    const s = scenes.find((x) => x.id === scene), out = el("p", { className: "verdict", role: "status" });
-    const pick = el("select", { id: "scene", onchange: (e) => { scene = e.target.value; draw(); } }, scenes.map((x) => el("option", { value: x.id, textContent: x.title, selected: x.id === scene })));
-    const tries = [["restart_app", { env: "prod" }], ["start_database", {}], ["stop_database", {}], ["stop_all", {}], ["scale_app", { replicas: 3 }], ["scale_app", { replicas: 50 }]];
-    const own = el("input", { id: "own", maxLength: 200, value: "delete the database" });
-    const test = async (action, params) => { try { const r = await api("sandbox", { scenario: scene, action, params }); out.className = "verdict " + (r.allowed ? "yes" : "no"); out.textContent = (r.allowed ? "Allowed, after a person approves." : "Refused. " + r.reason); } catch (e) { out.textContent = e.message; } };
-    return [p("Pick a made-up situation, then try to make the agent do something. This uses the real rules and the real policy, but nothing here touches a server."),
-      el("label", { htmlFor: "scene", textContent: "Situation" }), pick, el("h2", { textContent: "What the agent says" }), s.diagnosis.map((d) => diagnosis(d, d.action && p("Proposed action: " + titleOf(d.action), "quiet"))),
-      el("h2", { textContent: "Try an action" }),
-      el("div", { className: "row" }, tries.map(([a, prm]) => el("button", { className: "plain", textContent: titleOf(a) + (prm.replicas ? ` to ${prm.replicas}` : ""), onclick: () => test(a, prm) }))),
-      el("form", { onsubmit: (e) => { e.preventDefault(); test(own.value, {}); } }, el("label", { htmlFor: "own", textContent: "Or type any command" }), el("div", { className: "row" }, el("div", { className: "grow" }, own), el("button", { textContent: "Try it" }))), out];
+  Simulator() {
+    const s = scenes.find((x) => x.id === scene), d = s.diagnosis[0], ex = s.example, out = el("p", { role: "status" });
+    const play = () => { const refused = ex.allowed === false; sim = refused ? "refused" : "working"; draw(); if (!refused) { clearTimeout(simTimer); simTimer = setTimeout(() => { sim = "checking"; again(); simTimer = setTimeout(() => { sim = "resolved"; again(); }, 2200); }, 2200); } };
+    const again = () => { if (tab === "Simulator") draw(); };
+    const test = async (action, params) => { try { const r = await api("sandbox", { scenario: scene, action, params }); out.className = r.allowed ? "yes" : "no"; out.textContent = r.allowed ? "Allowed, after a person approves." : "Refused. " + r.reason; } catch (e) { out.className = "no"; out.textContent = e.message; } };
+    const tries = [["restart_app", { env: "prod" }], ["stop_database", {}], ["stop_all", {}], ["scale_app", { replicas: 50 }]], own = el("input", { id: "own", maxLength: 200, value: "delete the database" });
+    const state = sim === "refused" ? "open" : sim ?? "open", [t, text] = PHASE[state];
+    return [el("h1", { textContent: "Simulator" }), p("Break a made-up system and let the agent handle it. It uses the real rules, safety gate and report writer, but touches no server.", "quiet"), h2("1. Choose what goes wrong"),
+      el("div", { className: "scenes" }, scenes.map((x) => el("button", { type: "button", textContent: x.title, ariaPressed: String(x.id === scene), onclick: () => { scene = x.id; sim = null; clearTimeout(simTimer); draw(); } }))),
+      h2("2. See how the agent responds"), el("article", { className: `card incident ${!ex || state === "resolved" ? "done" : t === "warn" ? "warn" : "open"}` }, el("div", { className: "row" }, el("h3", { className: "grow", textContent: d.title }), ex && badge(t, text)), p(d.summary), d.evidence.length ? list(d.evidence) : null,
+        ex ? [steps(state, sim === "refused"), sim === "refused" ? p(ex.reason, "no") : null, planBox(ex.workaround, sim ? "resolved" : "open", ex.workaround.action ? btn("Start the workaround", play) : null),
+          state === "resolved" || sim === "refused" || !ex.workaround.action ? el("div", { className: "row" }, btn("View report and root cause", () => showReport({ ...ex.report, simulated: true })), sim && btn("Start again", () => { sim = null; draw(); }, "plain")) : null] : null),
+      h2("3. Try to break the safety gate"), el("div", { className: "card" }, el("div", { className: "row" }, tries.map(([a, prm]) => btn(titleOf(a) + (prm.replicas ? ` to ${prm.replicas}` : ""), () => test(a, prm), "plain small"))),
+        el("form", { onsubmit: (e) => { e.preventDefault(); test(own.value, {}); } }, el("label", { htmlFor: "own", textContent: "Or type any command" }), el("div", { className: "row" }, el("div", { className: "grow" }, own), el("button", { textContent: "Try it" }))), out)];
   },
   "How it works"() {
-    return [el("h2", { textContent: "The LLM proposes, ordinary code decides, a person approves" }),
-      el("ul", {}, ["The agent reads monitoring data every 30 seconds. It never reads the application's data.", "Fixed rules find the cause. Claude can explain it in more depth.", "It can only name an action from the list below. It cannot write commands.", "A separate program checks the real state of the server and the limits before anything runs.", "Every change needs an operator, and stops need a typed confirmation."].map((t) => el("li", { textContent: t }))),
-      el("h2", { textContent: "Actions that exist" }), el("ul", {}, rules.actions.map((a) => el("li", { textContent: `${a.title}: ${a.effect}` }))),
-      el("h2", { textContent: "Never possible" }), el("ul", {}, rules.never.map((t) => el("li", { textContent: t })))];
+    return [el("h1", { textContent: "How it works" }), p("The agent proposes, ordinary code decides, a person approves.", "quiet"), h2("From problem to report"),
+      el("div", { className: "card" }, el("ol", {}, ["The agent reads monitoring data every 30 seconds. It never reads the application's data.", "Two failed checks in a row open an incident, and the page alerts you.", "Fixed rules find the cause and suggest a workaround. Claude can add its analysis.", "An operator starts the workaround. A separate program checks the server's real state before anything runs.", "Monitoring confirms the recovery. The report with the root cause is ready at once."].map((t) => el("li", { textContent: t })))),
+      el("div", { className: "two" }, el("div", {}, h2("What it can do"), el("div", { className: "card" }, list(rules.actions.map((a) => `${a.title}: ${a.effect}`)))), el("div", {}, h2("What it can never do"), el("div", { className: "card" }, list(rules.never))))];
   },
 };
 
-function confirmAction(name, params, proposed = false) {
-  const a = rules.actions.find((x) => x.name === name), d = $("dialog"), error = el("p", { className: "no", role: "alert" });
-  const ask = [];
+// ---------------------------------------------------------------- actions and alerts
+
+function confirmAction(name, params, proposed = false, incident = null) {
+  const a = rules.actions.find((x) => x.name === name), d = $("dialog"), error = el("p", { className: "no", role: "alert" }), ask = [];
   let extra;
   if (a.params.replicas && !params.replicas) extra = ["replicas", el("select", { id: "x" }, a.params.replicas.map((n) => el("option", { value: n, textContent: n }))), "Number of copies"];
   if (a.params.version) extra = ["version", el("input", { id: "x", placeholder: "v3.2.0" }), "Version that passed dev"];
   if (extra) ask.push(el("label", { htmlFor: "x", textContent: extra[2] }), extra[1]);
   const typed = el("input", { id: "typed", autocomplete: "off" });
   if (a.outage) ask.push(el("label", { htmlFor: "typed", textContent: "This causes an outage. Type STOP to confirm" }), typed);
-  const go = el("button", { textContent: a.title, className: a.outage ? "danger" : "" });
-  go.onclick = async () => {
+  const go = btn(a.title, async () => {
     const full = { ...params };
     if (extra) full[extra[0]] = extra[0] === "replicas" ? Number(extra[1].value) : extra[1].value.trim();
     go.disabled = true; error.textContent = "";
     try {
-      await api("actions", { action: name, params: full, confirm: typed.value, proposed });
-      d.replaceChildren(el("h3", { textContent: a.title }), p("Working… This can take a few minutes. You can close this window."), el("button", { className: "plain", textContent: "Close", onclick: () => d.close() }));
+      await api("actions", { action: name, params: full, confirm: typed.value, proposed, incident });
+      open(false, el("h2", { textContent: a.title }), p("Working… This can take a few minutes. You can close this window.", "quiet"), el("div", { className: "row buttons" }, btn("Close", () => d.close(), "plain")));
+      const mine = d.firstChild;
       for (;;) {
         await new Promise((r) => setTimeout(r, 2000));
         const j = await api("job");
-        if (!j.running) { view = await api("refresh", {}); draw(); d.replaceChildren(el("h3", { textContent: a.title }), p(j.ok ? "Done." : "Failed: " + j.message, j.ok ? "yes" : "no"), el("button", { textContent: "Close", onclick: () => d.close() })); break; }
+        if (j.running) continue;
+        view = await api("refresh", {}); draw();
+        if (d.open && d.firstChild === mine) open(false, el("h2", { textContent: a.title }), p(j.ok ? "Done." : "Failed: " + j.message, j.ok ? "yes" : "no"), incident && j.ok ? p("The agent now checks that the problem is gone. The incident closes by itself, and its report is under Incidents.") : null, el("div", { className: "row buttons" }, btn("Close", () => d.close())));
+        break;
       }
     } catch (e) { error.textContent = e.message; go.disabled = false; }
-  };
-  d.replaceChildren(el("h3", { textContent: a.title + (params.env ? ` (${ENV[params.env]})` : "") }), p(a.effect), ...ask, error, el("div", { className: "row" }, go, el("button", { className: "plain", textContent: "Cancel", onclick: () => d.close() })));
-  d.showModal();
+  }, a.outage ? "danger" : "");
+  open(false, el("h2", { textContent: a.title + (params.env ? ` (${ENV[params.env]})` : "") }), p(a.effect), ask, error, el("div", { className: "row buttons" }, go, btn("Cancel", () => d.close(), "plain")));
 }
 
+/** Tell the person about a new problem once, and keep a bar on every page while it is open. */
+function announce() {
+  const now = openIncidents(), bar = $("alert");
+  document.title = now.length ? `(${now.length}) Problem - AI SRE Agent` : "AI SRE Agent";
+  bar.hidden = !now.length || tab === "Overview" || tab === "Incidents";
+  if (now.length) bar.replaceChildren(icon("Incidents"), el("strong", { className: "grow", textContent: now.length === 1 ? now[0].rule.title : `${now.length} problems are open` }), btn("See what to do", () => go("Overview"), "small"));
+  const fresh = now.find((i) => i.phase === "open" && !prompted.has(i.id));
+  if (!fresh || $("dialog").open) return;
+  prompted.add(fresh.id);
+  const close = () => $("dialog").close();
+  open(false, el("div", { className: "row" }, badge("bad", "Problem found")), el("h2", { textContent: fresh.rule.title }), p((fresh.ai ?? fresh.rule).summary), planBox(fresh.workaround, "open", null),
+    el("div", { className: "row buttons" }, startButton(fresh, close), btn("View report so far", () => showReport(fresh.report), "plain"), btn("Later", close, "plain")));
+}
+
+function go(name) { tab = name; draw(); scrollTo(0, 0); }
 function draw() {
-  const names = Object.keys(pages).filter((n) => n !== "Controls" || me.operator);
-  $("main").replaceChildren(el("nav", { role: "tablist", ariaLabel: "Sections" }, names.map((n) => el("button", { role: "tab", textContent: n, ariaSelected: String(n === tab), onclick: () => { tab = n; draw(); } }))), ...pages[tab]().flat().filter(Boolean));
+  const names = Object.keys(pages).filter((n) => n !== "Controls" || me.operator), n = openIncidents().length;
+  $("nav").replaceChildren(...names.map((x) => { const b = el("button", { type: "button", onclick: () => go(x) }, icon(x), x, x === "Incidents" && n ? el("span", { className: "count", textContent: n, ariaLabel: `${n} open` }) : null); if (x === tab) b.setAttribute("aria-current", "page"); return b; }));
+  $("main").replaceChildren(...pages[tab]().flat(3).filter(Boolean));
   const age = Math.round(Date.now() / 1000 - view.time);
-  $("fresh").textContent = !view.time ? "No data yet" : age > 180 ? `Data is ${Math.round(age / 60)} minutes old` : "Live";
+  $("fresh").replaceChildren(!view.time ? "No data yet" : age > 180 ? `${Math.round(age / 60)} min old` : badge("good", "Live"));
+  announce();
 }
 async function begin() {
   me = await api("start");
   $("mode").textContent = me.operator ? "Operator console" : "Read-only demo";
   if (!me.user) return loginPage();
-  $("logout").hidden = false;
+  $("side").hidden = false;
   [view, rules, scenes] = await Promise.all([api("status"), api("policy"), api("sandbox")]);
   draw();
   clearInterval(timer);
   timer = setInterval(async () => {
-    try { view = await api("status"); if (["Overview", "Incidents", "Activity"].includes(tab)) draw(); } catch { /* the next round tries again */ }
-  }, 20000);
+    try { view = await api("status"); if (["Overview", "Incidents", "Activity"].includes(tab)) draw(); else announce(); } catch { /* the next round tries again */ }
+  }, me.operator ? 8000 : 20000);
 }
 $("logout").onclick = async () => { await api("logout", {}); location.reload(); };
 begin().catch((e) => $("main").replaceChildren(p(e.message, "no")));

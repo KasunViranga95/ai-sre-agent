@@ -15,12 +15,12 @@ log = logging.getLogger("sre-agent")
 MODEL = os.environ.get("AGENT_MODEL", "claude-opus-5-6")
 DAILY_LIMIT = int(os.environ.get("AGENT_DAILY_LIMIT", "40"))
 
-Kind = Literal["healthy", "planned_stop", "starting", "cannot_tell", "database_down", "app_stopped", "bad_release", "out_of_memory",
+Kind = Literal["healthy", "planned_stop", "starting", "cannot_tell", "database_down", "database_unclear", "app_stopped", "bad_release", "out_of_memory",
                "app_unhealthy", "errors_or_slow", "disk_filling", "memory_low", "backup_missing", "other"]
 # update_app is missing on purpose: choosing a version to release is a person's job.
 Proposal = Literal["start_app", "stop_app", "restart_app", "scale_app", "start_database", "stop_database",
                    "start_all", "stop_all", "backup_now", "update_tools", "maintenance_on", "maintenance_off"]
-REPAIRS = ("start_app", "restart_app", "start_database", "start_all")   # all an incident may propose
+REPAIRS = ("start_app", "restart_app", "start_database", "start_all", "backup_now")   # all an incident may propose
 
 
 class Diagnosis(BaseModel):
@@ -63,11 +63,19 @@ def by_rules(f: Facts) -> list[Diagnosis]:
         if f.maintenance:
             return [_d("planned_stop", "Stopped for maintenance", "The database was stopped on purpose, so the app is offline too.",
                        ["Maintenance mode is on"] + muted, next_step="Choose Start everything when the work is done.")]
+        if f.database_listening:         # monitoring says down, the runner says it accepts connections
+            works = any(a.healthy for a in apps.values())
+            return [_d("database_unclear", "Monitoring cannot reach the database",
+                       "The app still works, so the database monitoring is probably at fault." if works else
+                       "The database accepts connections, but neither monitoring nor the app can use it.",
+                       ["The database check is failing", "The database port accepts connections"],
+                       next_step="Restart the database monitoring service." if works else
+                       "Read the database alert log. Starting it will not help, because it is already running.", confidence="medium")]
         return [_d("database_down", "The database is down",
                    "Oracle is not answering. Production and dev both depend on it, so both are offline.",
                    ["The database check is failing"] + [f"Firing alert: {a}" for a in f.alerts] + muted,
                    "start_all" if both_off else "start_database",
-                   next_step="Find out why it stopped, then start it. Restarting the app will not help.")]
+                   next_step="Start it to bring both back. Restarting the app will not help.")]
 
     for env, a in apps.items():
         name = names[env]
@@ -82,8 +90,8 @@ def by_rules(f: Facts) -> list[Diagnosis]:
             seen = ["The health check is failing", f"Copies ready: {a.ready or 0} of {a.wanted}"]
             if a.out_of_memory:
                 found.append(_d("out_of_memory", f"{name} ran out of memory",
-                                "A copy was stopped for using more than its memory limit.", seen, env=env,
-                                next_step="Raise the limit or find the leak in a reviewed change. A restart only delays it."))
+                                "A copy was stopped for using more than its memory limit.", seen, "restart_app", env,
+                                "Restart it to recover now. Then raise the limit or find the leak, because it can happen again."))
             elif a.minutes_since_release is not None and a.minutes_since_release < 60:
                 found.append(_d("bad_release", f"{name} broke after a release", "It became unhealthy soon after a new version arrived.",
                                 seen + [f"Last release: {a.minutes_since_release:.0f} minutes ago"], env=env, confidence="medium",
@@ -95,7 +103,7 @@ def by_rules(f: Facts) -> list[Diagnosis]:
         elif (a.error_percent or 0) > 5 or (a.slowest_5_percent_seconds or 0) > 2:
             found.append(_d("errors_or_slow", f"{name} is slow or returning errors", "Users can reach the app, but it is not working well.",
                             [f"Errors: {a.error_percent or 0:.1f}%", f"Slowest 5% take over {a.slowest_5_percent_seconds or 0:.1f} s"],
-                            env=env, confidence="medium", next_step="Check the slow endpoint and the database connections."))
+                            "restart_app", env, "Restart it if it does not recover. Then check the slow page and the database.", "medium"))
     if (f.disk_percent or 0) > 85:
         found.append(_d("disk_filling", "The disk is filling up", "Oracle stops working when the disk is full.",
                         [f"Disk used: {f.disk_percent:.0f}%"], next_step="Find what grew. Never delete database files."))
@@ -104,7 +112,8 @@ def by_rules(f: Facts) -> list[Diagnosis]:
                         [f"Memory used: {f.memory_percent:.0f}%"], next_step="Look for a desktop session or an extra app copy."))
     if (f.hours_since_backup or 0) > 30 and not f.maintenance:
         found.append(_d("backup_missing", "The last backup is too old", "A failure now would lose more than a day of work.",
-                        [f"Hours since the last good backup: {f.hours_since_backup:.0f}"], next_step="Run a backup and read its log."))
+                        [f"Hours since the last good backup: {f.hours_since_backup:.0f}"], "backup_now",
+                        next_step="Run a backup now, then read why the last one failed."))
     return found or [_d("healthy", "Everything is working", "No problem found.")]
 
 

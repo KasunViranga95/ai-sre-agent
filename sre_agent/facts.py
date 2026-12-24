@@ -34,7 +34,11 @@ class Facts(BaseModel):
     monitoring_ok: bool = True
     maintenance: bool = False
     database_up: bool | None = None
-    database_starting: bool = False      # the runner sees it start, but monitoring does not see it yet
+    # The runner's own look at the database. It can differ from what monitoring says.
+    database_starting: bool = False
+    database_service: str | None = None          # systemd's word: active, inactive or failed
+    database_listening: bool | None = None
+    server_minutes_up: float | None = None
     prod: AppFacts = AppFacts()
     dev: AppFacts = AppFacts()
     cpu_percent: float | None = None
@@ -81,8 +85,23 @@ def _app(env, now):
     )
 
 
-def collect(maintenance=False, database_starting=False) -> Facts:
-    now = time.time()
+def trends() -> dict:
+    """CPU and memory use for the last hour, one point a minute."""
+    now, out = int(time.time()), {}
+    for name, query in (("cpu", '100*(1-avg(rate(node_cpu_seconds_total{mode="idle"}[5m])))'),
+                        ("memory", "100*(1-node_memory_MemAvailable_bytes/node_memory_MemTotal_bytes)")):
+        try:
+            r = _get(f"{PROMETHEUS}/api/v1/query_range?" + urllib.parse.urlencode(
+                {"query": query, "start": now - 3600, "end": now, "step": 60}))["data"]["result"]
+            out[name] = [[int(t), round(float(v), 1)] for t, v in r[0]["values"]] if r else []
+        except (OSError, ValueError, KeyError):
+            out[name] = []
+    return out
+
+
+def collect(maintenance=False, runner: dict | None = None) -> Facts:
+    now, runner = time.time(), runner or {}
+    database = runner.get("database") or {}
     try:
         alerts = _get(f"{ALERTMANAGER}/api/v2/alerts")
         label = lambda a: " ".join(filter(None, (a["labels"]["alertname"], a["labels"].get("environment"))))  # noqa: E731
@@ -92,7 +111,9 @@ def collect(maintenance=False, database_starting=False) -> Facts:
         backup = _value('erp_backup_last_success_timestamp_seconds{environment="prod"}')
         return Facts(
             time=now, maintenance=maintenance,
-            database_up=None if db is None else db == 1, database_starting=database_starting and db != 1,
+            database_up=None if db is None else db == 1, database_starting=bool(database.get("starting")) and db != 1,
+            database_service=database.get("service"), database_listening=database.get("listening"),
+            server_minutes_up=runner.get("server_minutes_up"),
             prod=_app("prod", now), dev=_app("dev", now),
             cpu_percent=_value('100*(1-avg(rate(node_cpu_seconds_total{mode="idle"}[5m])))'),
             memory_percent=_value("100*(1-node_memory_MemAvailable_bytes/node_memory_MemTotal_bytes)"),
