@@ -70,7 +70,8 @@ monitoring confirms recovery. Incidents created by a person never appear in the 
 Priority comes from impact and urgency, as in ITIL. Without ServiceNow these numbers are the agent's own.
 
 With [ServiceNow](servicenow.md), the [link](../sre_agent/servicenow.py) runs beside the watch loop and saves each step, so a lost
-connection continues where it stopped and creates no duplicates. A ServiceNow failure never delays an alert or a repair.
+connection continues where it stopped and creates no duplicates. A new alert goes to ServiceNow before the agent shows it, but
+waits at most 10 seconds. A ServiceNow failure never stops an alert or a repair.
 
 ## Choices
 

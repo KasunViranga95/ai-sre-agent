@@ -27,6 +27,7 @@ DATA = pathlib.Path(os.environ.get("DATA_DIR", "/data"))
 RUNNER = os.environ.get("RUNNER_SOCKET", "/run/sre-runner/runner.sock")
 USERS = pathlib.Path(os.environ.get("USERS_FILE", "/config/users.json"))
 EVERY = 30
+SERVICENOW_FIRST = 10      # seconds that a new alert waits for ServiceNow before the agent shows it anyway
 NO_USER = "00" * 16 + ":" + "00" * 64      # checked for unknown names, so that timing does not reveal them
 
 
@@ -84,7 +85,7 @@ class Watcher:
         self.store, self.claude, self.servicenow = store, claude, servicenow
         self.view: dict = {}
         self.facts = Facts(monitoring_ok=False)
-        self.lock = threading.Lock()
+        self.lock, self.ticket_lock = threading.Lock(), threading.Lock()
 
     def refresh(self):
         with self.lock:
@@ -93,6 +94,8 @@ class Watcher:
             self.facts = collect(bool(state.get("maintenance")), r)
             found = by_rules(self.facts)
             opened = self.store.update(found, facts=self.facts.model_dump_json())
+            if opened:
+                self.servicenow_first()
             activity = [{"time": a["time"], "event": a["event"], "ok": a.get("ok"), "by": a.get("by"), "message": a.get("message"),
                          "seconds": a.get("seconds"), "params": a.get("params"),
                          "title": policy.ACTIONS[a["action"]].title if a["action"] in policy.ACTIONS else "Unknown action"}
@@ -137,13 +140,24 @@ class Watcher:
             self.store.event(incident_id, "failed", f"{title} failed: {done.get('message') or 'no result'}", f"{title} failed")
         self.refresh()
 
-    def sync_loop(self):
-        while self.servicenow.enabled:
+    def sync_tickets(self):
+        with self.ticket_lock:                 # reading the state inside the lock keeps two syncs from doing the same step
             try:
                 waiting = self.store.to_sync()
                 self.servicenow.run([describe(i) for i in waiting], {i["id"]: i["sn"] for i in waiting}, self.store.save_sync)
             except Exception:                  # tickets must never stop the agent
                 log.exception("ServiceNow sync failed")
+
+    def servicenow_first(self):
+        """Give ServiceNow a new alert before the agent shows it. A slow ServiceNow never hides an alert: the sync goes on in the background."""
+        if self.servicenow.enabled:
+            sending = threading.Thread(target=self.sync_tickets, daemon=True)
+            sending.start()
+            sending.join(SERVICENOW_FIRST)
+
+    def sync_loop(self):
+        while self.servicenow.enabled:
+            self.sync_tickets()
             time.sleep(15)
 
     @staticmethod
@@ -265,6 +279,7 @@ def create_incident(body: NewIncident, user: str = Depends(session)):
     d = Diagnosis(kind="manual", env=body.env, title=body.title, summary=body.description, evidence=[], confidence="low", action=None, replicas=None,
                   next_step="Find the cause, solve it, then resolve this incident.")
     number = watcher.store.create(d, body.model_dump(include={"category", "impact", "urgency"}), user)
+    watcher.servicenow_first()
     watcher.refresh()
     return {"id": number}
 

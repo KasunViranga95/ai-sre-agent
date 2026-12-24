@@ -89,7 +89,7 @@ You need Docker.
 docker build -f deploy/Dockerfile --target test -t ai-sre-agent:test . && docker run --rm ai-sre-agent:test
 ```
 
-The 159 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
+The 163 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
 
 ## Try it on your computer
 

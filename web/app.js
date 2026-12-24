@@ -304,7 +304,8 @@ function announce() {
   if (!fresh || $("dialog").open) return;
   prompted.add(fresh.id);
   const close = () => $("dialog").close();
-  open(false, el("div", { className: "row" }, badge("bad", "Problem found")), el("h2", { textContent: fresh.rule.title }), p((fresh.ai ?? fresh.rule).summary), planBox(fresh.workaround, "open", null),
+  open(false, el("div", { className: "row" }, badge("bad", "Problem found")), el("h2", { textContent: fresh.rule.title }), p((fresh.ai ?? fresh.rule).summary),
+    view.servicenow?.enabled && (fresh.servicenow?.incident ? el("div", { className: "row" }, snLinks(fresh, "incident", "problem")) : p("ServiceNow did not answer in time. The agent will send this alert later.", "quiet small-text")), planBox(fresh.workaround, "open", null),
     el("div", { className: "row buttons" }, startButton(fresh, close), ticketButton(fresh, close), btn("View report so far", () => showReport(fresh.report, `/api/incidents/${fresh.id}/report.pdf`), "plain"), btn("Later", close, "plain")));
 }
 

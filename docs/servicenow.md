@@ -16,6 +16,9 @@ ServiceNow turns these into alerts.
 
 The problem record stays open on purpose: a person must finish the corrective actions and close it.
 
+ServiceNow gets a new alert first, and then the agent shows it with its ServiceNow number. If ServiceNow does not answer within
+10 seconds, the agent shows the alert anyway and sends it later, so a sleeping instance never hides an outage.
+
 ## Connect
 
 1. In ServiceNow, create a user only for this agent. It needs to create and update incidents and problems and add attachments.

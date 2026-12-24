@@ -20,7 +20,10 @@ INSTANCE = re.compile(r"https://[a-z0-9-]{2,60}\.service-now\.com")
 
 
 class SyncError(Exception):
-    pass
+    """everything: the whole connection has a problem, not only one ticket."""
+    def __init__(self, message, everything=False):
+        super().__init__(message)
+        self.everything = everything
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -45,6 +48,7 @@ class ServiceNow:
         self.enabled = bool(self.instance and self.auth and not self.problem)
         self.opener = opener or urllib.request.build_opener(_NoRedirect)
         self.error, self.last_ok, self.retry_at, self.failures = "", 0.0, 0.0, 0
+        self.stuck: dict[int, tuple[int, float, str]] = {}      # ticket -> failures, when to try again, error
 
     def status(self) -> dict:
         return {"enabled": self.enabled, "error": self.problem or self.error, "last_ok": self.last_ok, "instance": self.instance}
@@ -59,11 +63,11 @@ class ServiceNow:
                 return json.loads(r.read() or b"{}").get("result")
         except urllib.error.HTTPError as e:
             hint = {401: "sign-in refused", 403: "the user has no permission", 404: "not found, the instance may be asleep"}.get(e.code, "")
-            raise SyncError(f"ServiceNow answered {e.code}" + (f": {hint}" if hint else "")) from None
+            raise SyncError(f"ServiceNow answered {e.code}" + (f": {hint}" if hint else ""), e.code in (401, 404, 429) or e.code >= 500) from None
         except urllib.error.URLError:
-            raise SyncError(f"Cannot reach {self.instance}. Check that this is your own address and that the instance is awake") from None
+            raise SyncError(f"Cannot reach {self.instance}. Check that this is your own address and that the instance is awake", True) from None
         except (OSError, ValueError, AttributeError) as e:
-            raise SyncError(f"ServiceNow did not give a usable answer ({type(e).__name__})") from None
+            raise SyncError(f"ServiceNow did not give a usable answer ({type(e).__name__})", True) from None
 
     def _find_or_create(self, table, correlation, fields) -> dict:
         found = self._call("GET", f"/api/now/table/{table}", {"sysparm_query": f"correlation_id={correlation}",
@@ -138,20 +142,34 @@ class ServiceNow:
             save(state)
         return True
 
+    @staticmethod
+    def _later(failures):
+        return time.time() + min(900, 30 * 2 ** failures)
+
     def run(self, views: list[dict], states: dict, save):
-        """Sync a list of incidents. After an error, wait longer each time, up to 15 minutes."""
+        """Sync a list of incidents. After an error, wait longer each time, up to 15 minutes. One bad ticket does not hold up the others."""
         if not self.enabled or time.time() < self.retry_at:
             return
-        try:
-            for view in views:
-                state = states[view["id"]]
-                if self.sync(view, state, lambda s, i=view["id"]: save(i, s)):
+        self.stuck = {i: s for i, s in self.stuck.items() if i in states}
+        for view in views:
+            i, state = view["id"], states[view["id"]]
+            failures, again, _ = self.stuck.get(i, (0, 0.0, ""))
+            if time.time() < again:
+                continue
+            try:
+                if self.sync(view, state, lambda s, i=i: save(i, s)):
                     state["done"] = True
-                    save(view["id"], state)
-            self.error, self.failures, self.last_ok = "", 0, time.time()
-        except SyncError as e:
-            self.failures += 1
-            self.error, self.retry_at = str(e), time.time() + min(900, 30 * 2 ** self.failures)
+                    save(i, state)
+                self.stuck.pop(i, None)
+                self.last_ok = time.time()
+            except SyncError as e:
+                if e.everything:
+                    self.failures += 1
+                    self.error, self.retry_at = str(e), self._later(self.failures)
+                    return
+                self.stuck[i] = (failures + 1, self._later(failures + 1), f"{view['tickets']['incident']}: {e}")
+        self.failures, self.last_ok = 0, self.last_ok if self.stuck else time.time()
+        self.error = next((s[2] for s in self.stuck.values()), "")
 
     def check(self) -> list[str]:
         """Read-only test of the login. Returns notes for the person, or raises SyncError."""

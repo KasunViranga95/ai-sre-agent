@@ -60,7 +60,7 @@ def store_with(tmp_path, name="unhealthy"):
 
 
 def go(link, s):
-    link.retry_at = 0
+    link.retry_at, link.stuck = 0, {}
     waiting = s.to_sync()
     link.run([console.describe(i) for i in waiting], {i["id"]: i["sn"] for i in waiting}, s.save_sync)
 
@@ -189,3 +189,72 @@ def test_an_address_that_cannot_be_reached_is_explained():
             raise urllib.error.URLError("no such host")
     with pytest.raises(servicenow.SyncError, match="Cannot reach https://dev12345"):
         servicenow.ServiceNow(ENV, Down()).check()
+
+
+@pytest.fixture
+def watcher(tmp_path, monkeypatch):
+    """A console whose database goes down, connected to the stand-in."""
+    monkeypatch.setattr(console, "DATA", tmp_path)
+    monkeypatch.setattr(console, "runner", lambda **_: {"ok": True, "state": {}, "job": {}, "history": []})
+    monkeypatch.setattr(console, "collect", lambda *_: sandbox.SCENARIOS["database_down"][1])
+    monkeypatch.setattr(console, "trends", dict)
+    w = console.Watcher(Store(tmp_path / "a.db"), type("NoClaude", (), {"enabled": False, "explain": lambda *_: None})(), servicenow.ServiceNow(ENV, Fake()))
+    w.store.to_sync()
+    return w
+
+
+def test_servicenow_gets_an_alert_before_the_agent_shows_it(watcher):
+    seen, real = [], watcher.servicenow.opener.open
+
+    def spy(req, timeout):
+        seen.append(len(watcher.view.get("incidents", [])))
+        return real(req, timeout)
+    watcher.servicenow.opener.open = spy
+    watcher.refresh()
+    assert not seen                                     # one failed check is not an alert yet
+    watcher.refresh()
+    assert seen and set(seen) == {0}                    # nothing was on the agent's page while ServiceNow got it
+    assert watcher.view["incidents"][0]["servicenow"]["incident"]["number"] == "X1"
+
+
+def test_a_slow_servicenow_never_hides_an_alert(watcher, monkeypatch):
+    import threading
+    import time
+    monkeypatch.setattr(console, "SERVICENOW_FIRST", .2)
+    answer, real = threading.Event(), watcher.servicenow.opener.open
+    watcher.servicenow.opener.open = lambda req, timeout: answer.wait(5) and real(req, timeout)
+    watcher.refresh()
+    start = time.time()
+    watcher.refresh()
+    assert time.time() - start < 2 and watcher.view["incidents"][0]["servicenow"] == {}
+    answer.set()                                        # the background sync goes on; a second one must not repeat it
+    watcher.sync_tickets()
+    fake = real.__self__
+    assert len(fake.tables["incident"]) == 1 and len(fake.tables["incident"][0]["notes"]) == 1
+
+
+def test_an_unreachable_servicenow_does_not_delay_the_next_alert(watcher):
+    calls = []
+
+    def down(req, timeout):
+        calls.append(1)
+        raise urllib.error.URLError("asleep")
+    watcher.servicenow.opener.open = down
+    watcher.refresh()
+    watcher.refresh()
+    assert watcher.view["incidents"] and "Cannot reach" in watcher.view["servicenow"]["error"] and len(calls) == 1
+    watcher.servicenow_first()
+    assert len(calls) == 1                              # it waits before trying again
+
+
+def test_one_bad_ticket_does_not_hold_up_a_new_alert(tmp_path):
+    fake, s = Fake(closes=False), store_with(tmp_path)
+    finish(s)
+    link = servicenow.ServiceNow(ENV, fake)
+    go(link, s)
+    for _ in range(2):
+        s.update(by_rules(sandbox.SCENARIOS["database_down"][1]))
+    waiting = s.to_sync()
+    link.run([console.describe(i) for i in waiting], {i["id"]: i["sn"] for i in waiting}, s.save_sync)      # no waiting time reset
+    assert [t["short_description"] for t in fake.tables["incident"]][-1] == "The database is down"
+    assert "INC0000001" in link.error and "SERVICENOW_CLOSE_CODE" in link.error
