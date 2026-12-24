@@ -13,6 +13,7 @@ function svg(tag, attrs = {}, ...kids) {
   return n;
 }
 const ICONS = {
+  Tickets: "M4 7h16v4a1.5 1.5 0 0 0 0 3v4H4v-4a1.5 1.5 0 0 0 0-3zM14 8v2M14 12v2M14 16v1",
   Overview: "M4 13h7V4H4zM13 20h7v-9h-7zM4 20h7v-4H4zM13 8h7V4h-7z", Incidents: "M12 4 3 20h18zM12 10v4M12 17v.1", Activity: "M12 7v5l3 2M12 3a9 9 0 1 0 9 9M21 4v5h-5",
   Controls: "M5 4v6M5 14v6M12 4v2M12 10v10M19 4v10M19 18v2M3 12h4M10 8h4M17 16h4", Simulator: "M9 3h6M10 3v6l-6 10a1.5 1.5 0 0 0 1.4 2h13.2a1.5 1.5 0 0 0 1.4-2L14 9V3M7.5 15h9",
   "How it works": "M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6zM9 12l2 2 4-4", ok: "M5 12.5l4.5 4.5L19 7.5", app: "M3 5h18v14H3zM3 9h18M6.5 7v.1", db: "M4 6c0-4 16-4 16 0s-16 4-16 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0", pause: "M9 5v14M15 5v14", ask: "M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2M12 18v.1",
@@ -172,6 +173,19 @@ const pages = {
       sn && el("div", { className: "card row" }, el("div", { className: "grow" }, el("h3", { textContent: "ServiceNow" }), p(sn.error || (sn.enabled ? `Tickets are copied to ${sn.instance.slice(8)}` : "Not connected. The numbers below are the agent's own."), "quiet small-text")), badge(sn.error ? "bad" : sn.enabled && sn.last_ok ? "good" : "", sn.error ? "Problem" : sn.enabled ? (sn.last_ok ? "Connected" : "Connecting") : "Off")), h2(`${openIncidents().length} open, ${view.incidents.length - openIncidents().length} resolved`),
       view.incidents.length ? view.incidents.map((i) => incidentCard(i)) : el("div", { className: "card" }, p("No incidents recorded yet."))];
   },
+  Tickets() {
+    const all = view.incidents, sn = view.servicenow, tone = (p) => p[0] < 3 ? "bad" : p[0] === "3" ? "warn" : "";
+    const count = (label, n) => el("div", { className: "card" }, el("p", { className: "label", textContent: label }), el("p", { className: "big", textContent: n }));
+    const table = (title, head, rows) => [h2(`${title} (${rows.length})`), rows.length ? el("div", { className: "card scroll", tabIndex: 0, role: "region", ariaLabel: title }, el("table", {},
+      el("thead", {}, el("tr", {}, head.map((x) => el("th", { textContent: x, scope: "col" })))), el("tbody", {}, rows.map((r) => el("tr", {}, r.map((c) => el("td", {}, c))))))) : el("div", { className: "card" }, p("None yet."))];
+    const link = (text, i) => btn(text, () => showReport(i.report, `/api/incidents/${i.id}/report.pdf`), "link");
+    const problems = [...new Map(all.map((i) => [i.tickets.problem, i])).keys()].map((n) => all.filter((i) => i.tickets.problem === n));
+    return [el("h1", { textContent: "Tickets" }), p(sn?.enabled ? "The agent's tickets. They are also copied to ServiceNow." : "The agent's own tickets, organised like an IT service desk. This is not ServiceNow, which can be connected.", "quiet"),
+      el("div", { className: "counts" }, count("Open incidents", openIncidents().length), count("Resolved incidents", all.length - openIncidents().length), count("Problem records", problems.length)),
+      table("Incidents", ["Number", "Priority", "State", "Description", "Service", "Opened", "Time to restore", "Problem"], all.map((i) => [link(i.tickets.incident, i), badge(tone(i.tickets.priority), i.tickets.priority), badge(i.resolved ? "good" : "bad", i.tickets.state), i.rule.title, i.tickets.service, when(i.opened), i.report.metrics.restore === null ? "Still open" : span(i.report.metrics.restore), i.tickets.problem])),
+      table("Problems", ["Number", "Description", "Root cause", "Confidence", "State", "Incidents"], problems.map((g) => [link(g[0].tickets.problem, g[0]), g[0].rule.title, g[0].report.cause, g[0].report.confidence, g[0].tickets.problem_state, g.map((i) => i.tickets.incident).join(", ")])),
+      table("Alerts", ["Number", "Alert", "Category", "Detected", "State", "Incident"], all.map((i) => [link(i.tickets.alert, i), i.rule.title, i.tickets.category, when(i.opened), i.resolved ? "Cleared" : "Active", i.tickets.incident]))];
+  },
   Activity() {
     const rows = view.activity.filter((a) => a.event !== "started");
     return [el("h1", { textContent: "Activity" }), p("Every action, and every request the safety gate refused.", "quiet"), h2("Latest"), rows.length ? el("div", { className: "card" }, el("ol", { className: "timeline" }, rows.map((a) => {
@@ -259,7 +273,11 @@ function announce() {
     el("div", { className: "row buttons" }, startButton(fresh, close), btn("View report so far", () => showReport(fresh.report, `/api/incidents/${fresh.id}/report.pdf`), "plain"), btn("Later", close, "plain")));
 }
 
-function go(name) { tab = name; draw(); scrollTo(0, 0); }
+// Each page has its own link, such as #tickets.
+const slug = (name) => name.toLowerCase().replaceAll(" ", "-");
+const fromLink = () => Object.keys(pages).find((n) => slug(n) === location.hash.slice(1) && (n !== "Controls" || me.operator)) ?? "Overview";
+function go(name) { tab = name; history.pushState(null, "", "#" + slug(name)); draw(); scrollTo(0, 0); }
+addEventListener("popstate", () => { if (view) { tab = fromLink(); draw(); } });
 function draw() {
   const names = Object.keys(pages).filter((n) => n !== "Controls" || me.operator), n = openIncidents().length;
   $("nav").replaceChildren(...names.map((x) => { const b = el("button", { type: "button", onclick: () => go(x) }, icon(x), x, x === "Incidents" && n ? el("span", { className: "count", textContent: n, ariaLabel: `${n} open` }) : null); if (x === tab) b.setAttribute("aria-current", "page"); return b; }));
@@ -274,10 +292,11 @@ async function begin() {
   if (!me.user) return loginPage();
   $("side").hidden = false;
   [view, rules, scenes] = await Promise.all([api("status"), api("policy"), api("sandbox")]);
+  tab = fromLink();
   draw();
   clearInterval(timer);
   timer = setInterval(async () => {
-    try { view = await api("status"); if (["Overview", "Incidents", "Activity"].includes(tab)) draw(); else announce(); } catch { /* the next round tries again */ }
+    try { view = await api("status"); if (["Overview", "Incidents", "Tickets", "Activity"].includes(tab)) draw(); else announce(); } catch { /* the next round tries again */ }
   }, me.operator ? 8000 : 20000);
 }
 $("logout").onclick = async () => { await api("logout", {}); location.reload(); };

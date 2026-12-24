@@ -16,6 +16,8 @@ It runs against a live system: a Spring Boot ERP on Kubernetes (k3s) with an Ora
 | `demo` | `demo-readonly` |
 | `recruiter` | `recruiter-readonly` |
 
+The [ticket dashboard](https://sre.207-11-162-46.sslip.io/#tickets) lists alerts, incidents and problems, organised like an IT service desk.
+
 Then open **Simulator**: break a made-up system, start the suggested workaround, read the root cause report, and try to
 make the agent do something dangerous. The other pages show the real system, and nothing in the demo can change it.
 
