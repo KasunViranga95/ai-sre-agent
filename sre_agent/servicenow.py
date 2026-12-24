@@ -145,3 +145,33 @@ class ServiceNow:
         except SyncError as e:
             self.failures += 1
             self.error, self.retry_at = str(e), time.time() + min(900, 30 * 2 ** self.failures)
+
+    def check(self) -> list[str]:
+        """Read-only test of the login. Returns notes for the person, or raises SyncError."""
+        if not self.enabled:
+            raise SyncError(self.problem or "Not set up")
+        notes = []
+        for table in ("incident", "problem"):
+            if not isinstance(self._call("GET", f"/api/now/table/{table}", {"sysparm_limit": 1, "sysparm_fields": "sys_id"}), list):
+                raise SyncError(f"ServiceNow did not give access to the {table} table")
+            notes.append(f"Can read the {table} table")
+        try:
+            rows = self._call("GET", "/api/now/table/sys_choice", {
+                "sysparm_query": "name=incident^element=close_code^inactive=false^language=en", "sysparm_fields": "value", "sysparm_limit": 50})
+            codes = sorted({str(r["value"])[:60] for r in rows or []})
+        except (SyncError, KeyError, TypeError):
+            codes = []
+        if not codes:
+            notes.append("Could not read the resolution codes. If incidents do not close, set SERVICENOW_CLOSE_CODE")
+        elif self.close_code in codes:
+            notes.append(f"Resolution code '{self.close_code}' exists")
+        else:
+            notes.append(f"WARNING: resolution code '{self.close_code}' does not exist. Set SERVICENOW_CLOSE_CODE to one of: {', '.join(codes)}")
+        return notes
+
+
+if __name__ == "__main__":
+    try:
+        print("\n".join(ServiceNow().check()))
+    except SyncError as e:
+        raise SystemExit(f"Problem: {e}") from None

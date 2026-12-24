@@ -31,6 +31,7 @@ install -d -m 755 /opt/sre-runner/sre_agent
 install -m 644 sre_agent/__init__.py sre_agent/policy.py /opt/sre-runner/sre_agent/
 install -m 755 runner/sre_runner.py /opt/sre-runner/sre_runner.py
 install -m 644 deploy/compose.yml /opt/sre-runner/compose.yml
+install -m 755 deploy/connect-servicenow.sh /opt/sre-runner/connect-servicenow.sh
 install -m 644 deploy/sre-runner.service /etc/systemd/system/sre-runner.service
 systemctl daemon-reload
 systemctl enable -q sre-runner

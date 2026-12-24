@@ -6,7 +6,7 @@
 
 ## Install
 
-You need: Docker with Compose, systemd, k3s, Prometheus and Alertmanager on localhost, a private (VPN) address, and Caddy.
+You need: Docker with Compose 2.30 or later, systemd, k3s, Prometheus and Alertmanager on localhost, a private (VPN) address, and Caddy.
 
 ```bash
 sudo CONSOLE_ADDRESS=10.0.0.1 PUBLIC_HOST=sre.example.com deploy/install.sh

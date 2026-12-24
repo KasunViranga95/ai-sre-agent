@@ -160,3 +160,21 @@ def test_who_stopped_it_reaches_the_root_cause(tmp_path):
     r, public = report.build(s.get(1)), report.build(s.get(1), public=True)
     assert "User 'ubuntu'" in r["cause"] and r["metrics"]["detect"] == 65 and r["timeline"][0]["kind"] == "evidence"
     assert "A person" in public["cause"] and "ubuntu" not in json.dumps(public)
+
+
+def answers(monkeypatch, link, choices):
+    def call(method, path, query=None, **_):
+        assert method == "GET"
+        if path.endswith("sys_choice"):
+            if choices is None:
+                raise servicenow.SyncError("403")
+            return [{"value": c} for c in choices]
+        return []
+    monkeypatch.setattr(link, "_call", call)
+
+
+@pytest.mark.parametrize("choices,expected", [(["Solution provided"], "exists"), (["Solved (Permanently)"], "WARNING"), (None, "Could not read")])
+def test_the_login_check_only_reads_and_explains(monkeypatch, choices, expected):
+    link = servicenow.ServiceNow(ENV)
+    answers(monkeypatch, link, choices)
+    assert expected in link.check()[-1]

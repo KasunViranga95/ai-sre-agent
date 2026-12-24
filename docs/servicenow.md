@@ -18,23 +18,19 @@ The problem record stays open on purpose: a person must finish the corrective ac
 
 1. In ServiceNow, create a user only for this agent. It needs to create and update incidents and problems and add attachments.
    The `itil` role covers incidents. Your administrator may need to add a problem management role.
-2. On the server, create `/etc/sre-agent/servicenow.env`:
-
-   ```
-   SERVICENOW_INSTANCE=https://NAME.service-now.com
-   SERVICENOW_USER=...
-   SERVICENOW_PASSWORD=...
-   ```
-
-3. Protect the file and restart the console:
+2. On the server, run this. It asks for the address, user and password, tests them, and saves them only if they work:
 
    ```bash
-   sudo chmod 600 /etc/sre-agent/servicenow.env && sudo docker compose --env-file /etc/sre-agent/compose.env -f /opt/sre-runner/compose.yml up -d --force-recreate console
+   sudo /opt/sre-runner/connect-servicenow.sh
    ```
+
+The login is kept in `/etc/sre-agent/servicenow.env`, readable by root only.
 
 The **Incidents** page in the console then shows **Connected** and the ServiceNow numbers.
 
 ## Settings
+
+Add these to `/etc/sre-agent/servicenow.env`, then run the script again or restart the console.
 
 | Setting | Default | |
 |---|---|---|

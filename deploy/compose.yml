@@ -20,7 +20,7 @@ services:
     environment: { ALLOWED_HOSTS: "${CONSOLE_ADDRESS}" }
     env_file:
       - { path: /etc/sre-agent/claude.env, required: false }
-      - { path: /etc/sre-agent/servicenow.env, required: false }
+      - { path: /etc/sre-agent/servicenow.env, required: false, format: raw }   # raw: passwords may contain $ and quotes
       - { path: /etc/sre-agent/report.env, required: false }
     volumes:
       - /var/lib/sre-agent:/data
