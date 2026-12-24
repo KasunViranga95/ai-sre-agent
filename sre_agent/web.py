@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import policy, sandbox
+from . import pdf, policy, sandbox
 
 WEB = pathlib.Path(__file__).resolve().parent.parent / "web"
 COOKIE = "sre_session"
@@ -50,6 +50,11 @@ class RateLimit:
             return False
         q.append(now)
         return True
+
+
+def pdf_response(report: dict) -> Response:
+    name = f"{report['tickets']['incident']}-RCA.pdf"
+    return Response(pdf.build(report), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 class Login(BaseModel):
@@ -143,6 +148,13 @@ def make_app(*, operator: bool, hosts: list[str], verify, secure_cookie: bool, d
         if result is None:
             raise HTTPException(404, "Unknown scenario.")
         return result
+
+    @app.get("/api/sandbox/{scenario}/report.pdf")
+    def sandbox_pdf(scenario: str, _: str = Depends(session)):
+        example = next((s["example"] for s in sandbox.listing() if s["id"] == scenario), None)
+        if not example:
+            raise HTTPException(404, "No report for this situation.")
+        return pdf_response(example["report"])
 
     app.mount("/", StaticFiles(directory=WEB, html=True))
     return app, session

@@ -41,6 +41,33 @@ After a crash the service still counts as running, so a plain start does nothing
 
 A workaround request names its incident. The console refuses it if the incident has changed or closed since the page was drawn.
 
+## Evidence
+
+When an incident opens, the console asks the runner for evidence from the last 20 minutes:
+
+| Source | What it can show |
+|---|---|
+| Server log | Which user changed the app or stopped the database by hand, or that Linux ended a process because memory ran out |
+| Kubernetes | Why a copy ended, and its exit code |
+| Application log | Oracle error codes and exception names, with counts |
+| Database alert log | A normal shutdown, an internal error, and Oracle error codes |
+
+Raw log lines never leave the runner. It matches fixed patterns and writes its own text, so nothing a user typed into the
+application can reach the agent, the model or a ticket.
+
+## Tickets
+
+| Number | Meaning | Closed when |
+|---|---|---|
+| `ALT` | The alert: something was detected | |
+| `INC` | The incident: service is interrupted | Monitoring confirms recovery |
+| `PRB` | The problem: the root cause. Repeated incidents of one kind share it | A person finishes the actions in the report |
+
+Priority comes from impact and urgency, as in ITIL. Without ServiceNow these numbers are the agent's own.
+
+With [ServiceNow](servicenow.md), the [link](../sre_agent/servicenow.py) runs beside the watch loop and saves each step, so a lost
+connection continues where it stopped and creates no duplicates. A ServiceNow failure never delays an alert or a repair.
+
 ## Choices
 
 **Why rules and an LLM?** Rules are instant, free, testable and right for known failures. The LLM helps with wording,

@@ -91,12 +91,9 @@ def test_public_snapshot_holds_only_named_fields(console, tmp_path):
     text = (tmp_path / "public" / "snapshot.json").read_text()
     snap = json.loads(text)
     assert snap["found"][0]["kind"] == "database_down"
-    for private in ("evidence", "alerts", "hours_since_backup", "disk_percent", "verdicts", "job", "message", "minutes_since_release"):
+    assert all(i["report"]["evidence"] == [] for i in snap["incidents"])
+    for private in ("OracleDown", "alerts", "hours_since_backup", "disk_percent", "verdicts", "job", "message", "minutes_since_release"):
         assert private not in text
-
-
-def test_logins_are_limited(viewer):
-    assert [sign_in(viewer, "demo", "wrong") for _ in range(11)][-1] == 429
 
 
 def test_a_workaround_must_match_its_incident(console):
@@ -112,3 +109,26 @@ def test_a_workaround_must_match_its_incident(console):
     assert not [m for m in console.sent if m["op"] == "run"]
     assert console.post("/api/actions", json={**ask, "action": "start_database"}, headers=H).status_code == 200
     assert c.phase(c.watcher.store.get(i["id"])) in ("working", "failed")
+
+
+def test_pdf_downloads(console, viewer, tmp_path):
+    from sre_agent import console as c
+    c.watcher.refresh()
+    c.watcher.refresh()
+    i = c.watcher.view["incidents"][0]["id"]
+    assert console.get(f"/api/incidents/{i}/report.pdf").status_code == 401
+    sign_in(console, "admin", "correct horse")
+    r = console.get(f"/api/incidents/{i}/report.pdf")
+    assert r.content.startswith(b"%PDF") and "INC0000001-RCA.pdf" in r.headers["content-disposition"]
+    assert console.get("/api/incidents/99/report.pdf").status_code == 404
+    from sre_agent import viewer as v
+    v.SNAPSHOT.write_text((tmp_path / "public" / "snapshot.json").read_text())
+    assert viewer.get(f"/api/incidents/{i}/report.pdf").status_code == 401
+    sign_in(viewer, "demo", "demo-readonly")
+    assert viewer.get(f"/api/incidents/{i}/report.pdf").content.startswith(b"%PDF")
+    assert viewer.get("/api/sandbox/database_down/report.pdf").content.startswith(b"%PDF")
+    assert viewer.get("/api/sandbox/healthy/report.pdf").status_code == 404
+
+
+def test_logins_are_limited(viewer):
+    assert [sign_in(viewer, "demo", "wrong") for _ in range(11)][-1] == 429

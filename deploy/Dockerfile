@@ -7,7 +7,7 @@ COPY web web
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
 FROM base AS test
-RUN pip install --no-cache-dir --disable-pip-version-check pytest httpx ruff
+RUN pip install --no-cache-dir --disable-pip-version-check pytest httpx ruff pypdf
 COPY ruff.toml .
 COPY runner runner
 COPY tests tests

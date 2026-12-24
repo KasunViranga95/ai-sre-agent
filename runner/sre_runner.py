@@ -4,10 +4,13 @@
 Runs as root on the host and listens on a Unix socket. It accepts an action NAME, measures the real state
 itself, asks the policy, and runs fixed commands. It never runs text it was given. Standard library only.
 """
+import collections
+import datetime
 import json
 import os
 import pathlib
 import pwd
+import re
 import socket
 import socketserver
 import struct
@@ -34,6 +37,7 @@ DEPLOYMENT = os.environ.get("APP_DEPLOYMENT", "tasks-app")
 NAMESPACE = {"prod": os.environ.get("NS_PROD", "tasks"), "dev": os.environ.get("NS_DEV", "tasks-dev")}
 DB_UNIT = os.environ.get("DB_UNIT", "oracle-free.service")
 STARTING_SECONDS = 420
+DB_ALERT_LOG = os.environ.get("DB_ALERT_LOG", "/opt/oracle/diag/rdbms/free/FREE/trace/alert_FREE.log")
 DB_PORT = int(os.environ.get("DB_PORT", "1539"))
 BACKUP = os.environ.get("BACKUP_UNIT", "erp-backup")
 TOOL_PACKAGES = ("grafana", "ntfy")
@@ -229,6 +233,100 @@ def maintenance_off():
 STEPS = {name: globals()[name] for name in policy.ACTIONS}   # fails at start-up if an action has no code
 
 
+# ------------------------------------------------------------------ evidence for the root cause
+
+# Only these patterns leave the logs. The text is written here, so nothing typed into the app can reach the agent or its model.
+ORA_CODE = re.compile(r"\bORA-\d{5}\b")
+EXCEPTION = re.compile(r"\b[A-Z][A-Za-z]{3,50}(?:Exception|Error)\b")
+SUDO = re.compile(r"\s*([a-z_][a-z0-9_-]{0,31}) : .*?COMMAND=(.*)", re.S)
+OOM = re.compile(r"Killed process \d+ \(([A-Za-z0-9_.-]{1,30})\)")
+STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+[+-]\d\d:\d\d")
+ALERT_LINES = ((re.compile(r"Shutting down ORACLE instance \((immediate|normal|transactional|abort)\)"), "db_shutdown", "Oracle received a normal shutdown request ({})"),
+               (re.compile(r"terminating the instance"), "db_terminated", "Oracle ended itself because of an internal error"),
+               (re.compile(r"Starting ORACLE instance"), "db_started", "Oracle started"))
+POD_REASONS = {"OOMKilled": "used more memory than its limit and was ended", "Error": "ended with an error", "ContainerCannotRun": "could not run"}
+
+
+def journal(since, until, *match):
+    out = run("journalctl", *match, "--since", f"@{int(since)}", "--until", f"@{int(until)}", "-o", "json", "--no-pager", "-n", "3000", check=False)
+    for line in out.splitlines():
+        try:
+            row = json.loads(line)
+            if isinstance(row.get("MESSAGE"), str):
+                yield int(row["__REALTIME_TIMESTAMP"]) / 1e6, row["MESSAGE"]
+        except (ValueError, KeyError):
+            continue
+
+
+def manual_commands(env, since, until):
+    """Who changed the app or the database by hand. Gives the user name and the kind of command, never the command."""
+    for at, message in journal(since, until, "_COMM=sudo"):
+        found = SUDO.match(message)
+        if not found:
+            continue
+        user, command = found.groups()
+        words = command.split()
+        if env and "kubectl" in command and NAMESPACE[env] in [w.split("=")[-1] for w in words] and \
+                {"scale", "delete", "rollout", "apply", "edit", "patch"} & set(words):
+            verb = "changed the number of copies" if "scale" in words else "changed the application"
+            yield {"time": at, "source": "Server log", "code": "manual_app", "user": user, "text": f"User '{user}' {verb} with a command on the server"}
+        if "systemctl" in command and {"stop", "restart", "kill"} & set(words) and any(w.removesuffix(".service") == DB_UNIT.removesuffix(".service") for w in words):
+            yield {"time": at, "source": "Server log", "code": "manual_db", "user": user, "text": f"User '{user}' stopped or restarted the database service"}
+
+
+def database_log(since, until):
+    path = pathlib.Path(DB_ALERT_LOG)
+    if not path.is_file():
+        return
+    with open(path, "rb") as f:
+        f.seek(max(0, path.stat().st_size - 500_000))
+        lines = f.read().decode(errors="replace").splitlines()
+    at, codes = 0.0, collections.Counter()
+    for line in lines:
+        if STAMP.match(line):
+            at = datetime.datetime.fromisoformat(line.strip()[:32]).timestamp()
+        elif since <= at <= until:
+            codes.update(ORA_CODE.findall(line))
+            for pattern, code, text in ALERT_LINES:
+                hit = pattern.search(line)
+                if hit:
+                    yield {"time": at, "source": "Database alert log", "code": code, "text": text.format(*hit.groups())}
+    for code, n in codes.most_common(3):
+        yield {"time": None, "source": "Database alert log", "code": "ora", "text": f"Error {code}, {n} time{'s' if n > 1 else ''}"}
+
+
+def app_state(env):
+    pods = json.loads(run(*KUBECTL, "-n", NAMESPACE[env], "get", "pods", "-o", "json") or "{}").get("items", [])
+    for pod in pods:
+        name = pod["metadata"]["name"]
+        if not name.startswith(DEPLOYMENT):
+            continue
+        for c in pod.get("status", {}).get("containerStatuses", []):
+            last = c.get("lastState", {}).get("terminated")
+            if last and last.get("reason") in POD_REASONS:
+                at = datetime.datetime.fromisoformat(last["finishedAt"].replace("Z", "+00:00")).timestamp()
+                yield {"time": at, "source": "Kubernetes", "code": "pod_ended",
+                       "text": f"A copy {POD_REASONS[last['reason']]} (exit code {int(last.get('exitCode', 0))})"}
+        log = run(*KUBECTL, "-n", NAMESPACE[env], "logs", name, "--tail=500", "--since=30m", check=False)
+        found = collections.Counter(ORA_CODE.findall(log)) + collections.Counter(EXCEPTION.findall(log))
+        for code, n in found.most_common(3):
+            yield {"time": None, "source": "Application log", "code": "app_error", "text": f"{code}, {n} time{'s' if n > 1 else ''} in one copy"}
+
+
+def evidence(kind, env, since, until):
+    """What the server, Kubernetes, the app log and the database log say about an incident."""
+    out = list(manual_commands(env, since, until))
+    for at, message in journal(since, until, "-k"):
+        hit = OOM.search(message)
+        if hit:
+            out.append({"time": at, "source": "Server log", "code": "server_oom", "text": f"Linux ended the process '{hit[1]}' because memory ran out"})
+    if kind.startswith("database"):
+        out += database_log(since, until)
+    if env in policy.ENVS and kind != "app_stopped":
+        out += app_state(env)
+    return sorted(out, key=lambda e: e["time"] or until)[-20:]
+
+
 # ------------------------------------------------------------------ requests
 
 def audit(**row):
@@ -279,6 +377,11 @@ def handle(msg):
         return {"ok": True, "state": vars(s), "job": dict(_job), "history": audit_rows()[-40:],
                 "backup_timer": unit_state(BACKUP + ".timer") == "active", "server_minutes_up": round(time.monotonic() / 60),
                 "database": {"service": unit_state(DB_UNIT), "listening": s.database_up, "starting": database_starting()}}
+    if op == "evidence":
+        since, until, env = msg.get("since"), msg.get("until"), msg.get("env")
+        if env not in (None, *policy.ENVS) or not all(isinstance(t, (int, float)) for t in (since, until)) or not 0 <= until - since <= 86400:
+            return {"ok": False, "message": "Bad request."}
+        return {"ok": True, "evidence": evidence(str(msg.get("kind")), env, since, until)}
     return {"ok": False, "message": "Unknown request."}
 
 

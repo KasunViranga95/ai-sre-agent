@@ -6,9 +6,9 @@ import json
 import os
 import pathlib
 
-from fastapi import Depends
+from fastapi import Depends, HTTPException
 
-from .web import make_app
+from .web import make_app, pdf_response
 
 SNAPSHOT = pathlib.Path(os.environ.get("SNAPSHOT", "/public/snapshot.json"))
 # Public on purpose: these open a read-only page and are printed in the README.
@@ -32,5 +32,14 @@ def status(_: str = Depends(session)):
         return {"time": 0, "status": None, "found": [], "incidents": [], "activity": [], "trends": {}}
 
 
+def report_pdf(incident_id: int, _: str = Depends(session)):
+    found = next((i["report"] for i in status(_)["incidents"] if i["id"] == incident_id), None)
+    if not found:
+        raise HTTPException(404, "Unknown incident.")
+    return pdf_response(found)
+
+
+static = app.router.routes.pop()               # keep the static files last: they match every path
 app.get("/api/status")(status)
-app.router.routes.insert(0, app.router.routes.pop())      # before the static files, which match every path
+app.get("/api/incidents/{incident_id}/report.pdf")(report_pdf)
+app.router.routes.append(static)

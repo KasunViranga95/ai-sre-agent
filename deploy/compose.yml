@@ -18,7 +18,10 @@ services:
     user: "${AGENT_UID}:${AGENT_GID}"
     mem_limit: 256m
     environment: { ALLOWED_HOSTS: "${CONSOLE_ADDRESS}" }
-    env_file: [{ path: /etc/sre-agent/claude.env, required: false }]
+    env_file:
+      - { path: /etc/sre-agent/claude.env, required: false }
+      - { path: /etc/sre-agent/servicenow.env, required: false }
+      - { path: /etc/sre-agent/report.env, required: false }
     volumes:
       - /var/lib/sre-agent:/data
       - /etc/sre-agent/users.json:/config/users.json:ro
@@ -30,7 +33,7 @@ services:
     container_name: sre-viewer
     networks: { public: { ipv4_address: 172.30.96.2 } }
     user: "65534:65534"
-    mem_limit: 128m
+    mem_limit: 160m
     cpus: 0.5
     environment: { ALLOWED_HOSTS: "${PUBLIC_HOST},127.0.0.1" }
     volumes: ["/var/lib/sre-agent/public:/public:ro"]

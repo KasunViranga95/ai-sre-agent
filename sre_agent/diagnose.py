@@ -84,7 +84,7 @@ def by_rules(f: Facts) -> list[Diagnosis]:
                 found.append(_d("planned_stop", f"{name} is stopped for maintenance", "It was stopped on purpose.",
                                 ["Maintenance mode is on"], env=env))
             else:
-                found.append(_d("app_stopped", f"{name} is stopped", "It is set to run no copies. It did not crash.",
+                found.append(_d("app_stopped", f"{name} is stopped", "The app is set to run no copies, so it is offline. It did not crash.",
                                 ["Copies wanted: 0"], "start_app", env, "Check that nobody stopped it on purpose."))
         elif a.healthy is False:
             seen = ["The health check is failing", f"Copies ready: {a.ready or 0} of {a.wanted}"]

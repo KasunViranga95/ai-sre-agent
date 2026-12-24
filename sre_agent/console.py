@@ -13,11 +13,12 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from . import policy, report
+from . import policy, report, tickets
 from .diagnose import Claude, by_rules
 from .facts import Facts, collect, trends
+from .servicenow import ServiceNow
 from .store import Store
-from .web import check_password, make_app
+from .web import check_password, make_app, pdf_response
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("sre-agent")
@@ -51,6 +52,8 @@ def describe(incident: dict) -> dict:
     """An incident as the page needs it, with its workaround and report."""
     advice = incident["ai"] if incident["ai"] and incident["ai"]["action"] else incident["rule"]
     return {k: incident[k] for k in ("id", "opened", "resolved", "rule", "ai")} | {
+        "tickets": tickets.describe(incident, phase(incident)),
+        "servicenow": {k: incident["sn"][k]["number"] for k in ("incident", "problem") if k in incident["sn"]},
         "phase": phase(incident), "workaround": report.workaround(advice),
         "report": report.build(incident), "public_report": report.build(incident, public=True)}
 
@@ -68,7 +71,7 @@ def public_view(view: dict) -> dict:
                    **{e: {k: f[e][k] for k in ("healthy", "wanted", "ready")} for e in policy.ENVS}},
         "found": [{k: d[k] for k in fixed} for d in view["found"]],
         "incidents": [{"id": i["id"], "opened": i["opened"], "resolved": i["resolved"],
-                       "rule": {k: i["rule"][k] for k in fixed}, "phase": i["phase"], "workaround": i["workaround"],
+                       "rule": {k: i["rule"][k] for k in fixed}, "phase": i["phase"], "workaround": i["workaround"], "tickets": i["tickets"],
                        "report": i["public_report"]} for i in view["incidents"]],
         "trends": view["trends"],
         "activity": [{"time": a["time"], "event": a["event"], "title": a["title"], "ok": a["ok"]} for a in view["activity"]],
@@ -76,8 +79,8 @@ def public_view(view: dict) -> dict:
 
 
 class Watcher:
-    def __init__(self, store: Store, claude: Claude):
-        self.store, self.claude = store, claude
+    def __init__(self, store: Store, claude: Claude, servicenow: ServiceNow):
+        self.store, self.claude, self.servicenow = store, claude, servicenow
         self.view: dict = {}
         self.facts = Facts(monitoring_ok=False)
         self.lock = threading.Lock()
@@ -95,7 +98,8 @@ class Watcher:
                         for a in reversed(r.get("history") or [])]
             self.view = {
                 "time": time.time(), "facts": self.facts.model_dump(), "found": [d.model_dump() for d in found],
-                "incidents": [describe(i) for i in self.store.latest()], "trends": trends(), "activity": activity, "ai_enabled": self.claude.enabled,
+                "incidents": [describe(i) for i in self.store.latest()], "trends": trends(),
+                "servicenow": self.servicenow.status(), "activity": activity, "ai_enabled": self.claude.enabled,
                 "job": r.get("job"), "runner_ok": bool(r.get("ok")), "backup_timer": r.get("backup_timer"),
                 "verdicts": self.verdicts(state) if state else {},
             }
@@ -105,6 +109,10 @@ class Watcher:
             tmp.write_text(json.dumps(public_view(self.view)))
             tmp.chmod(0o644)
             tmp.replace(public / "snapshot.json")
+        for incident_id, d in opened:
+            r = runner(op="evidence", kind=d.kind, env=d.env, since=time.time() - 1200, until=time.time())
+            if r.get("evidence"):
+                self.store.add_evidence(incident_id, r["evidence"])
         for incident_id, d in opened:          # outside the lock: this can take a minute
             better = self.claude.explain(self.facts, d)
             if better:
@@ -127,6 +135,15 @@ class Watcher:
         else:
             self.store.event(incident_id, "failed", f"{title} failed: {done.get('message') or 'no result'}", f"{title} failed")
         self.refresh()
+
+    def sync_loop(self):
+        while self.servicenow.enabled:
+            try:
+                waiting = self.store.to_sync()
+                self.servicenow.run([describe(i) for i in waiting], {i["id"]: i["sn"] for i in waiting}, self.store.save_sync)
+            except Exception:                  # tickets must never stop the agent
+                log.exception("ServiceNow sync failed")
+            time.sleep(15)
 
     @staticmethod
     def verdicts(state):
@@ -178,11 +195,12 @@ watcher: Watcher | None = None
 @asynccontextmanager
 async def lifespan(_app):
     global watcher
-    watcher = Watcher(Store(DATA / "agent.db"), Claude())
+    watcher = Watcher(Store(DATA / "agent.db"), Claude(), ServiceNow())
     for i in watcher.store.latest():
         if phase(i) == "working":
             watcher.store.event(i["id"], "failed", "The console restarted during the workaround. See Activity for its result")
     threading.Thread(target=watcher.loop, daemon=True).start()
+    threading.Thread(target=watcher.sync_loop, daemon=True).start()
     yield
 
 
@@ -221,6 +239,13 @@ def job(_: str = Depends(session)):
     return runner(op="state").get("job") or {}
 
 
+def report_pdf(incident_id: int, _: str = Depends(session)):
+    incident = watcher.store.get(incident_id)
+    if not incident:
+        raise HTTPException(404, "Unknown incident.")
+    return pdf_response(report.build(incident))
+
+
 def refresh(_: str = Depends(session)):
     watcher.refresh()
     return watcher.view
@@ -238,6 +263,7 @@ def ask(body: Question, _: str = Depends(session)):
 static = app.router.routes.pop()               # keep the static files last: they match every path
 app.get("/api/status")(status)
 app.get("/api/job")(job)
+app.get("/api/incidents/{incident_id}/report.pdf")(report_pdf)
 app.post("/api/actions")(act)
 app.post("/api/refresh")(refresh)
 app.post("/api/ask")(ask)

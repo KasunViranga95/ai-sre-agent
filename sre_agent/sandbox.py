@@ -40,6 +40,12 @@ SCENARIOS = {
 }
 
 
+MADE_UP = {"database_down": [{"time": None, "source": "Database alert log", "code": "db_terminated", "text": "Oracle ended itself because of an internal error"},
+                             {"time": None, "source": "Database alert log", "code": "ora", "text": "Error ORA-00600, 2 times"}],
+           "bad_release": [{"time": None, "source": "Application log", "code": "app_error", "text": "BeanCreationException, 6 times in one copy"}],
+           "out_of_memory": [{"time": None, "source": "Kubernetes", "code": "pod_ended", "text": "A copy used more memory than its limit and was ended (exit code 137)"}]}
+
+
 def example(d, facts, state):
     """The incident this situation would create, its workaround and the report after it, with made-up times."""
     rule, now = d.model_dump(), time.time()
@@ -54,9 +60,9 @@ def example(d, facts, state):
         events += [(70, "refused", f"The safety gate refused {plan['title']}: {verdict.reason}")]
     start = now - 200
     incident = {"id": 0, "opened": start, "resolved": start + 190 if events[-1][1] == "resolved" else None, "rule": rule, "ai": None,
-                "facts": facts.model_dump(), "events": [{"time": start + t, "kind": k, "text": x, "public": x} for t, k, x in events]}
+                "facts": facts.model_dump(), "evidence": MADE_UP.get(d.kind, []), "events": [{"time": start + t, "kind": k, "text": x, "public": x} for t, k, x in events]}
     return {"workaround": plan, "allowed": verdict.allowed if verdict else None, "reason": verdict.reason if verdict else "",
-            "report": report.build(incident)}
+            "report": {**report.build(incident), "simulated": True}}
 
 
 def listing():

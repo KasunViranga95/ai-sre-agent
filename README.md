@@ -29,7 +29,7 @@ Every incident ends with a report:
 
 ![Incident report with root cause and timeline](docs/img/report.png)
 
-*Screenshots show a simulated crash.*
+*Screenshots show a simulated crash.* See a [sample RCA report (PDF)](docs/sample-rca-report.pdf).
 
 ## What it does
 
@@ -39,7 +39,9 @@ Every incident ends with a report:
 | **Diagnose** | Fixed rules find the root cause. Claude explains it in more depth and answers questions, if an API key is set |
 | **Alert** | Opens an incident after two failed checks and shows it on every page |
 | **Work around** | Suggests a workaround for each problem. An operator starts it with one button, and the agent checks that it helped |
-| **Report** | Writes what happened, the root cause with its confidence, what is still unknown, a timeline and how to prevent it |
+| **Investigate** | Collects evidence from the server, Kubernetes, the application log and the database log, such as who ran a manual stop |
+| **Report** | Writes a root cause analysis as PDF: summary, impact, times to detect and restore, timeline, "five whys", evidence, actions, sign-off |
+| **Ticket** | Gives each problem an alert, incident and problem number with a priority, and copies them to ServiceNow if connected |
 | **Start, stop, restart, scale** | Application and database, in a safe order: the database never stops under a running app |
 | **Update** | Releases app versions that already passed the dev environment, and updates two monitoring packages |
 | **Record** | Keeps every incident, action and refusal |
@@ -74,7 +76,7 @@ More in [Security](docs/security.md) and [Architecture](docs/architecture.md).
 
 ## Built with
 
-Python 3.12, FastAPI, the Anthropic SDK (Claude Opus 5.6 with structured outputs), SQLite, Docker, systemd, Caddy,
+Python 3.12, FastAPI, the Anthropic SDK (Claude Opus 5.6 with structured outputs), SQLite, ReportLab, Docker, systemd, Caddy,
 Prometheus, and plain JavaScript with a strict content security policy.
 
 ## Run the tests
@@ -85,7 +87,7 @@ You need Docker.
 docker build -f deploy/Dockerfile --target test -t ai-sre-agent:test . && docker run --rm ai-sre-agent:test
 ```
 
-The 115 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
+The 141 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
 
 ## Try it on your computer
 
@@ -101,7 +103,8 @@ Open <http://localhost:8096>. To install it on a server, see [Operations](docs/o
 
 - Built for one server and one application. Names and ports are settings, but the rules assume this layout.
 - It never repairs anything by itself. That is deliberate: there is one database and no standby.
-- It reads metrics, not logs. A report therefore states its confidence and lists what a person still has to find out.
+- It takes only error codes and known messages from logs. A report therefore states its confidence and lists what a person still has to find out.
+- The ServiceNow link is tested against a stand-in that follows ServiceNow's documented API, not yet against a live instance.
 
 ## License
 

@@ -1,0 +1,147 @@
+"""Optional one-way link to ServiceNow: alert -> incident -> problem with the RCA attached.
+
+ServiceNow never controls this agent. Each step is saved, so a lost connection continues where it stopped,
+and a ticket is looked up before it is created, so a retry makes no duplicate.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import pdf
+
+INSTANCE = re.compile(r"https://[a-z0-9-]{2,60}\.service-now\.com")
+
+
+class SyncError(Exception):
+    pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None                     # a redirect would carry the credentials to another address
+
+
+class ServiceNow:
+    def __init__(self, env=os.environ, opener=None):
+        self.instance = env.get("SERVICENOW_INSTANCE", "").strip().rstrip("/")
+        user, password, key = (env.get("SERVICENOW_" + k, "") for k in ("USER", "PASSWORD", "API_KEY"))
+        self.auth = {"x-sn-apikey": key} if key else \
+            {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()} if user and password else {}
+        self.close_code = env.get("SERVICENOW_CLOSE_CODE", "Solution provided")
+        self.group = env.get("SERVICENOW_ASSIGNMENT_GROUP", "")
+        self.send_events = env.get("SERVICENOW_EVENTS") == "1"
+        self.problem = ""
+        if self.instance and not INSTANCE.fullmatch(self.instance):
+            self.problem = "SERVICENOW_INSTANCE must look like https://NAME.service-now.com"
+        elif self.instance and not self.auth:
+            self.problem = "The ServiceNow user or key is missing"
+        self.enabled = bool(self.instance and self.auth and not self.problem)
+        self.opener = opener or urllib.request.build_opener(_NoRedirect)
+        self.error, self.last_ok, self.retry_at, self.failures = "", 0.0, 0.0, 0
+
+    def status(self) -> dict:
+        return {"enabled": self.enabled, "error": self.problem or self.error, "last_ok": self.last_ok, "instance": self.instance}
+
+    def _call(self, method, path, query=None, body=None, content_type="application/json"):
+        url = f"{self.instance}{path}" + ("?" + urllib.parse.urlencode(query) if query else "")
+        data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
+        request = urllib.request.Request(url, data=data, method=method,
+                                         headers={"Accept": "application/json", "Content-Type": content_type, "User-Agent": "sre-agent", **self.auth})
+        try:
+            with self.opener.open(request, timeout=20) as r:
+                return json.loads(r.read() or b"{}").get("result")
+        except urllib.error.HTTPError as e:
+            hint = {401: "sign-in refused", 403: "the user has no permission", 404: "not found, the instance may be asleep"}.get(e.code, "")
+            raise SyncError(f"ServiceNow answered {e.code}" + (f": {hint}" if hint else "")) from None
+        except (OSError, ValueError, AttributeError) as e:
+            raise SyncError(f"ServiceNow did not give a usable answer ({type(e).__name__})") from None
+
+    def _find_or_create(self, table, correlation, fields) -> dict:
+        found = self._call("GET", f"/api/now/table/{table}", {"sysparm_query": f"correlation_id={correlation}",
+                                                              "sysparm_fields": "sys_id,number", "sysparm_limit": 1})
+        r = found[0] if found else self._call("POST", f"/api/now/table/{table}", body={
+            **fields, "correlation_id": correlation, "correlation_display": "AI SRE Agent",
+            **({"assignment_group": self.group} if self.group else {})})
+        if not isinstance(r, dict) or not re.fullmatch(r"[0-9a-f]{32}", str(r.get("sys_id"))):
+            raise SyncError("ServiceNow did not return a ticket")
+        return {"sys_id": r["sys_id"], "number": str(r.get("number", ""))[:40]}
+
+    def _event(self, view, severity):
+        t = view["tickets"]
+        self._call("POST", "/api/global/em/jsonv2", body={"records": [{
+            "source": "AI SRE Agent", "event_class": "sre-agent", "node": t["service"], "resource": t["category"], "type": view["rule"]["kind"],
+            "severity": str(severity), "message_key": t["alert"] + f"-{int(view['opened'])}", "description": view["rule"]["title"],
+            "additional_info": json.dumps({"incident": t["incident"]})}]})
+
+    def sync(self, view: dict, state: dict, save) -> bool:
+        """Bring one incident up to date. save(state) is called after each step. Returns True when nothing is left to do."""
+        t, r, rule = view["tickets"], view["report"], view["rule"]
+        rank = {"High": "1", "Medium": "2", "Low": "3"}
+        if self.send_events and not state.get("event"):
+            self._event(view, int(t["priority"][0]) if t["priority"][0] in "1234" else 4)
+            state["event"] = "sent"
+            save(state)
+        if not state.get("problem"):
+            state["problem"] = self._find_or_create("problem", f"sre-agent-{t['problem']}", {
+                "short_description": f"Root cause: {rule['title']}", "description": r["cause"],
+                "impact": rank[t["impact"]], "urgency": rank[t["urgency"]]})
+            save(state)
+        if not state.get("incident"):
+            state["incident"] = self._find_or_create("incident", f"sre-agent-{t['incident']}-{int(view['opened'])}", {
+                "short_description": rule["title"], "category": t["category"].lower(),
+                "description": f"{r['what_happened']}\n\nImpact: {r['impact']}\nService: {t['service']}\nAgent reference: {t['alert']} / {t['incident']}",
+                "impact": rank[t["impact"]], "urgency": rank[t["urgency"]], "problem_id": state["problem"]["sys_id"]})
+            save(state)
+        incident = f"/api/now/table/incident/{state['incident']['sys_id']}"
+        new = r["timeline"][state.get("events", 0):]
+        if new:
+            self._call("PATCH", incident, body={"work_notes": "\n".join(f"{pdf.stamp(e['time'])}: {e['text']}" for e in new)})
+            state["events"] = len(r["timeline"])
+            save(state)
+        if not view["resolved"]:
+            return False
+        if not state.get("closed"):
+            answer = self._call("PATCH", incident, body={"state": "6", "close_code": self.close_code,
+                                                         "close_notes": f"{r['fix']}\nRoot cause: {r['cause']}"}) or {}
+            if str(answer.get("state")) not in ("6", "7"):      # it can answer 200 and still not close the ticket
+                raise SyncError("ServiceNow did not close the incident. Check SERVICENOW_CLOSE_CODE")
+            state["closed"] = True
+            save(state)
+        if not state.get("rca"):
+            self._call("PATCH", f"/api/now/table/problem/{state['problem']['sys_id']}", body={
+                "cause_notes": r["cause"], "fix_notes": r["fix"], "workaround": view["workaround"]["title"],
+                "work_notes": "Corrective and preventive actions:\n" + "\n".join(f"- {a['text']}" for a in r["actions"])})
+            state["rca"] = True
+            save(state)
+        if not state.get("pdf"):
+            self._call("POST", "/api/now/attachment/file", {"table_name": "problem", "table_sys_id": state["problem"]["sys_id"],
+                                                            "file_name": f"{t['incident']}-RCA.pdf"}, pdf.build(r), "application/pdf")
+            state["pdf"] = True
+            save(state)
+        if state.get("event") == "sent":
+            self._event(view, 0)
+            state["event"] = "cleared"
+            save(state)
+        return True
+
+    def run(self, views: list[dict], states: dict, save):
+        """Sync a list of incidents. After an error, wait longer each time, up to 15 minutes."""
+        if not self.enabled or time.time() < self.retry_at:
+            return
+        try:
+            for view in views:
+                state = states[view["id"]]
+                if self.sync(view, state, lambda s, i=view["id"]: save(i, s)):
+                    state["done"] = True
+                    save(view["id"], state)
+            self.error, self.failures, self.last_ok = "", 0, time.time()
+        except SyncError as e:
+            self.failures += 1
+            self.error, self.retry_at = str(e), time.time() + min(900, 30 * 2 ** self.failures)

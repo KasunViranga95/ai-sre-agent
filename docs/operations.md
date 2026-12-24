@@ -37,6 +37,14 @@ Create `/etc/sre-agent/claude.env` on the server with one line, `ANTHROPIC_API_K
 sudo chmod 600 /etc/sre-agent/claude.env && sudo docker compose --env-file /etc/sre-agent/compose.env -f /opt/sre-runner/compose.yml up -d --force-recreate console
 ```
 
+## Report time zone (optional)
+
+Reports use UTC. To change that, create `/etc/sre-agent/report.env` with a line such as `REPORT_TIMEZONE=Asia/Colombo` and restart the console.
+
+## Connect ServiceNow (optional)
+
+See [ServiceNow](servicenow.md).
+
 ## Allow releases (optional)
 
 **Release a version** starts a GitHub Actions workflow, which has its own checks. Set `RELEASE_REPO=owner/name` in

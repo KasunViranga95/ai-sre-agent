@@ -62,7 +62,7 @@ def test_timeline_from_problem_to_recovery(tmp_path):
     assert done["phase"] == "resolved" and [e["kind"] for e in done["report"]["timeline"]] == ["opened", "started", "done", "resolved"]
     assert "confirmed recovery" in done["report"]["fix"]
     assert "admin" in json.dumps(done["report"]) and "admin" not in json.dumps(done["public_report"])
-    assert done["report"]["measured"] and not done["public_report"]["measured"]
+    assert done["report"]["evidence"] and not done["public_report"]["evidence"]
 
 
 def test_a_workaround_that_does_not_help_is_reported(tmp_path):

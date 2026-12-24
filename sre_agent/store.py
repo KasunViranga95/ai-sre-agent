@@ -20,8 +20,11 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("""create table if not exists incidents(
             id integer primary key, key text, opened real, resolved real, rule text, ai text)""")
-        if "facts" not in [c["name"] for c in self.db.execute("pragma table_info(incidents)")]:
-            self.db.execute("alter table incidents add column facts text")
+        have = [c["name"] for c in self.db.execute("pragma table_info(incidents)")]
+        for column in ("facts", "evidence", "sn"):
+            if column not in have:
+                self.db.execute(f"alter table incidents add column {column} text")
+        self.db.execute("create table if not exists settings(name text primary key, value text)")
         self.db.execute("""create table if not exists events(
             incident integer, time real, kind text, text text, public text)""")
         self.seen: dict[str, int] = {}
@@ -69,6 +72,22 @@ class Store:
         if last and last["kind"] == "done" and now - last["time"] > NOT_FIXED_AFTER:
             self._event(i, "not_fixed", "The workaround did not solve it within 10 minutes", now=now)
 
+    def add_evidence(self, incident_id: int, evidence: list[dict]):
+        with self.lock, self.db:
+            self.db.execute("update incidents set evidence=? where id=?", (json.dumps(evidence), incident_id))
+
+    def save_sync(self, incident_id: int, state: dict):
+        with self.lock, self.db:
+            self.db.execute("update incidents set sn=? where id=?", (json.dumps(state), incident_id))
+
+    def to_sync(self) -> list[dict]:
+        """Incidents that ServiceNow does not have in full. Those closed before the link was first set up stay out."""
+        with self.lock, self.db:
+            self.db.execute("insert or ignore into settings values('sync_since',?)", (str(time.time()),))
+            since = float(self.db.execute("select value from settings where name='sync_since'").fetchone()[0])
+            rows = self.db.execute("select * from incidents where resolved is null or resolved>=? order by id", (since,)).fetchall()
+            return [i for i in map(self._load, rows) if not i["sn"].get("done")]
+
     def add_ai(self, incident_id: int, d: Diagnosis):
         with self.lock, self.db:
             self.db.execute("update incidents set ai=? where id=?", (d.model_dump_json(), incident_id))
@@ -76,7 +95,11 @@ class Store:
 
     def _load(self, r) -> dict:
         events = self.db.execute("select time,kind,text,public from events where incident=? order by time, rowid", (r["id"],)).fetchall()
-        return {"id": r["id"], "opened": r["opened"], "resolved": r["resolved"],
+        same = self.db.execute("select min(id) first, sum(opened>? and opened<=?) recent from incidents where key=?",
+                               (r["opened"] - 30 * 86400, r["opened"], r["key"])).fetchone()
+        return {"problem_id": same["first"], "occurrences": same["recent"], "evidence": json.loads(r["evidence"] or "[]"),
+                "sn": json.loads(r["sn"] or "{}"),
+                "id": r["id"], "opened": r["opened"], "resolved": r["resolved"],
                 "rule": Diagnosis.model_validate_json(r["rule"]).model_dump(),
                 "ai": Diagnosis.model_validate_json(r["ai"]).model_dump() if r["ai"] else None,
                 "facts": json.loads(r["facts"]) if r["facts"] else None, "events": [dict(e) for e in events]}

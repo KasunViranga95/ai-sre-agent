@@ -1,0 +1,55 @@
+# ServiceNow
+
+The agent can copy each problem to ServiceNow. Free developer instances are available at <https://developer.servicenow.com>.
+
+| When | What happens in ServiceNow |
+|---|---|
+| A problem is confirmed | A problem record (PRB) and a linked incident (INC) with impact and urgency are created |
+| Something happens | The timeline is added as work notes |
+| Service is restored | The incident is resolved with a closing code and notes |
+| After that | The problem gets the root cause, fix and workaround, with the RCA report attached as PDF |
+
+If you have Event Management, the agent can also send an event when a problem starts and a clear event when it ends.
+ServiceNow turns these into alerts.
+
+The problem record stays open on purpose: a person must finish the corrective actions and close it.
+
+## Connect
+
+1. In ServiceNow, create a user only for this agent. It needs to create and update incidents and problems and add attachments.
+   The `itil` role covers incidents. Your administrator may need to add a problem management role.
+2. On the server, create `/etc/sre-agent/servicenow.env`:
+
+   ```
+   SERVICENOW_INSTANCE=https://NAME.service-now.com
+   SERVICENOW_USER=...
+   SERVICENOW_PASSWORD=...
+   ```
+
+3. Protect the file and restart the console:
+
+   ```bash
+   sudo chmod 600 /etc/sre-agent/servicenow.env && sudo docker compose --env-file /etc/sre-agent/compose.env -f /opt/sre-runner/compose.yml up -d --force-recreate console
+   ```
+
+The **Incidents** page in the console then shows **Connected** and the ServiceNow numbers.
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `SERVICENOW_API_KEY` | | Use an inbound REST API key instead of a user and password |
+| `SERVICENOW_CLOSE_CODE` | `Solution provided` | Must be a resolution code that exists in your instance |
+| `SERVICENOW_ASSIGNMENT_GROUP` | | The `sys_id` of the group that gets the tickets |
+| `SERVICENOW_EVENTS` | off | `1` sends events. Needs Event Management |
+
+## Problems
+
+| Message | What to do |
+|---|---|
+| Sign-in refused | Check the user and password. The user must be active |
+| The user has no permission | Add the missing role |
+| Not found, the instance may be asleep | Developer instances sleep when unused. Open yours in the browser to wake it |
+| ServiceNow did not close the incident | Set `SERVICENOW_CLOSE_CODE` to a code from your instance. Some versions use `Solved (Permanently)` |
+
+After an error the agent tries again, waiting up to 15 minutes. Incidents that ended before you connected are not copied.

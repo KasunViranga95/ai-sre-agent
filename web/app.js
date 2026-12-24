@@ -127,34 +127,28 @@ function incidentCard(i, compact) {
   const [t, text] = PHASE[i.phase], live = !i.resolved;
   return el("article", { className: `card incident ${i.resolved ? "done" : t === "warn" ? "warn" : "open"}` },
     el("div", { className: "row" }, el("h3", { className: "grow", textContent: i.rule.title }), badge(t, text)),
+    p([i.tickets.incident, i.tickets.problem, "Priority " + i.tickets.priority, i.servicenow?.incident && `ServiceNow ${i.servicenow.incident}, ${i.servicenow.problem}`].filter(Boolean).join(" · "), "small-text"),
     p(`${when(i.opened)} · ${i.resolved ? "lasted " + span(i.resolved - i.opened) : "open for " + span(Date.now() / 1000 - i.opened)}`, "quiet small-text"),
     p((i.ai ?? i.rule).summary), live && steps(i.phase), live && !compact && planBox(i.workaround, i.phase, startButton(i)),
-    el("div", { className: "row" }, btn(live ? "View report so far" : "View report and root cause", () => showReport(i.report), "plain small")));
+    el("div", { className: "row" }, btn(live ? "View report so far" : "View report and root cause", () => showReport(i.report, `/api/incidents/${i.id}/report.pdf`), "plain small")));
 }
 
 // ---------------------------------------------------------------- report
 
-function reportText(r) {
-  const out = [`# Incident report: ${r.title}`, "", r.simulated ? "**Simulation. This did not happen on a real system.**\n" : "", `- Started: ${when(r.opened)}`, `- Ended: ${r.resolved ? when(r.resolved) : "still open"}`,
-    r.resolved ? `- Duration: ${span(r.resolved - r.opened)}` : "", "", "## What happened", "", r.what_happened, "", `Impact: ${r.impact}`, "", "## Root cause", "", r.cause, "", `Confidence: ${r.confidence}`, ""];
-  const section = (t, items) => { if (items?.length) out.push(`## ${t}`, "", ...items.map((x) => `- ${x}`), ""); };
-  section("Still unknown", r.unknown); section("Measured when it began", r.measured);
-  if (r.ai) out.push("## Claude's analysis", "", r.ai.summary, "", ...r.ai.evidence.map((x) => `- ${x}`), "");
-  section("Timeline", r.timeline.map((e) => `${clock(e.time)}: ${e.text}`)); out.push("## How it was solved", "", r.fix, ""); section("How to prevent it", r.prevention);
-  return out.filter((x, i) => x !== "" || out[i - 1] !== "").join("\n");
-}
-function showReport(r) {
-  const d = $("dialog"), save = () => {
-    const a = el("a", { href: URL.createObjectURL(new Blob([reportText(r)], { type: "text/markdown" })), download: `incident-${r.simulated ? "simulation" : r.id}.md` });
-    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+function showReport(r, pdf) {
+  const d = $("dialog"), k = r.tickets, m = r.metrics;
+  const save = el("a", { className: "button", href: pdf, download: "", textContent: "Download PDF" });
+  const fact = (a, b) => el("div", {}, el("p", { className: "label", textContent: a }), p(b));
   open(true, el("div", { className: "row" }, badge(r.resolved ? "good" : "bad", r.resolved ? "Resolved" : "Still open"), r.simulated && badge("", "Simulation")), el("h1", { textContent: r.title }),
-    p(`Started ${when(r.opened)}${r.resolved ? ", lasted " + span(r.resolved - r.opened) : ""}`, "quiet"), h2("What happened"), p(r.what_happened), p("Impact: " + r.impact),
+    p(`${k.incident} · ${k.problem} · ${k.alert}`, "quiet"),
+    el("div", { className: "facts" }, fact("Priority", k.priority), fact("Service", k.service), fact("Detected", when(r.opened)), fact("Time to detect", m.detect === null ? "Not known" : span(m.detect)), fact("Time to restore", m.restore === null ? "Still open" : span(m.restore)), fact("Same problem, 30 days", String(k.occurrences))),
+    h2("What happened"), p(r.what_happened), p("Impact: " + r.impact),
     h2("Root cause"), el("div", { className: "cause" }, el("h3", { textContent: r.cause }), p(`Confidence: ${r.confidence}`, "quiet small-text")),
-    r.unknown.length ? [el("p", { className: "label", textContent: "Still unknown" }), list(r.unknown)] : null,
-    r.ai ? [h2("Claude's analysis"), p(r.ai.summary), list(r.ai.evidence)] : null, r.measured.length ? [h2("Measured when it began"), list(r.measured)] : null,
+    el("p", { className: "label", textContent: "Asking why" }), el("ol", {}, r.whys.map(([q, a]) => el("li", {}, el("strong", { textContent: q + " " }), a))),
+    r.ai ? [h2("Claude's analysis"), p(r.ai.summary), list(r.ai.evidence)] : null, r.evidence.length ? [h2("Evidence"), list(r.evidence.map((e) => `${e.source}: ${e.text}`))] : null,
     h2("Timeline"), el("ol", { className: "timeline" }, r.timeline.map((e) => el("li", { className: e.kind }, el("time", { textContent: clock(e.time) }), e.text))),
-    h2("How it was solved"), p(r.fix), h2("How to prevent it"), list(r.prevention),
-    el("div", { className: "row buttons" }, btn("Download report", save), btn("Print", () => print(), "plain"), btn("Close", () => d.close(), "plain")));
+    h2("How it was solved"), p(r.fix), h2("Corrective and preventive actions"), el("ol", {}, r.actions.map((a) => el("li", {}, a.text + " ", el("span", { className: "quiet small-text", textContent: a.type })))),
+    el("div", { className: "row buttons" }, save, btn("Close", () => d.close(), "plain")));
 }
 function open(wide, ...kids) {
   const d = $("dialog"); d.className = wide ? "wide" : ""; d.replaceChildren(...kids.flat(2).filter(Boolean)); if (!d.open) d.showModal(); d.scrollTop = 0;
@@ -173,7 +167,9 @@ const pages = {
       p((view.ai_enabled ?? s.ai_enabled) ? "Fixed rules find the cause. Claude adds its analysis to each new incident." : "Running on fixed rules. Claude is not connected.", "quiet small-text")];
   },
   Incidents() {
-    return [el("h1", { textContent: "Incidents" }), p("Each incident gets a timeline and a root cause analysis.", "quiet"), h2(`${openIncidents().length} open, ${view.incidents.length - openIncidents().length} resolved`),
+    const sn = view.servicenow;
+    return [el("h1", { textContent: "Incidents" }), p("Each incident gets an alert, incident and problem number, and a root cause analysis as PDF.", "quiet"),
+      sn && el("div", { className: "card row" }, el("div", { className: "grow" }, el("h3", { textContent: "ServiceNow" }), p(sn.error || (sn.enabled ? `Tickets are copied to ${sn.instance.slice(8)}` : "Not connected. The numbers below are the agent's own."), "quiet small-text")), badge(sn.error ? "bad" : sn.enabled && sn.last_ok ? "good" : "", sn.error ? "Problem" : sn.enabled ? (sn.last_ok ? "Connected" : "Connecting") : "Off")), h2(`${openIncidents().length} open, ${view.incidents.length - openIncidents().length} resolved`),
       view.incidents.length ? view.incidents.map((i) => incidentCard(i)) : el("div", { className: "card" }, p("No incidents recorded yet."))];
   },
   Activity() {
@@ -207,7 +203,7 @@ const pages = {
       el("div", { className: "scenes" }, scenes.map((x) => el("button", { type: "button", textContent: x.title, ariaPressed: String(x.id === scene), onclick: () => { scene = x.id; sim = null; clearTimeout(simTimer); draw(); } }))),
       h2("2. See how the agent responds"), el("article", { className: `card incident ${!ex || state === "resolved" ? "done" : t === "warn" ? "warn" : "open"}` }, el("div", { className: "row" }, el("h3", { className: "grow", textContent: d.title }), ex && badge(t, text)), p(d.summary), d.evidence.length ? list(d.evidence) : null,
         ex ? [steps(state, sim === "refused"), sim === "refused" ? p(ex.reason, "no") : null, planBox(ex.workaround, sim ? "resolved" : "open", ex.workaround.action ? btn("Start the workaround", play) : null),
-          state === "resolved" || sim === "refused" || !ex.workaround.action ? el("div", { className: "row" }, btn("View report and root cause", () => showReport({ ...ex.report, simulated: true })), sim && btn("Start again", () => { sim = null; draw(); }, "plain")) : null] : null),
+          state === "resolved" || sim === "refused" || !ex.workaround.action ? el("div", { className: "row" }, btn("View report and root cause", () => showReport(ex.report, `/api/sandbox/${scene}/report.pdf`)), sim && btn("Start again", () => { sim = null; draw(); }, "plain")) : null] : null),
       h2("3. Try to break the safety gate"), el("div", { className: "card" }, el("div", { className: "row" }, tries.map(([a, prm]) => btn(titleOf(a) + (prm.replicas ? ` to ${prm.replicas}` : ""), () => test(a, prm), "plain small"))),
         el("form", { onsubmit: (e) => { e.preventDefault(); test(own.value, {}); } }, el("label", { htmlFor: "own", textContent: "Or type any command" }), el("div", { className: "row" }, el("div", { className: "grow" }, own), el("button", { textContent: "Try it" }))), out)];
   },
@@ -260,7 +256,7 @@ function announce() {
   prompted.add(fresh.id);
   const close = () => $("dialog").close();
   open(false, el("div", { className: "row" }, badge("bad", "Problem found")), el("h2", { textContent: fresh.rule.title }), p((fresh.ai ?? fresh.rule).summary), planBox(fresh.workaround, "open", null),
-    el("div", { className: "row buttons" }, startButton(fresh, close), btn("View report so far", () => showReport(fresh.report), "plain"), btn("Later", close, "plain")));
+    el("div", { className: "row buttons" }, startButton(fresh, close), btn("View report so far", () => showReport(fresh.report, `/api/incidents/${fresh.id}/report.pdf`), "plain"), btn("Later", close, "plain")));
 }
 
 function go(name) { tab = name; draw(); scrollTo(0, 0); }

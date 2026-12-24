@@ -5,7 +5,7 @@ The report separates what was measured from what is only likely, and says what i
 """
 from __future__ import annotations
 
-from . import policy
+from . import policy, tickets
 
 NAMES = {"prod": "Production", "dev": "Dev"}
 OFFLINE = {"database_down": "Production and dev were both offline.", "database_unclear": "Not certain. The app may have kept working."}
@@ -51,10 +51,21 @@ def workaround(d: dict) -> dict:
             "steps": ["The safety gate checks the server's real state.", action.effect, "The agent waits until monitoring confirms recovery."]}
 
 
-def _cause(d: dict, f: dict) -> tuple[str, str, list[str]]:
+def _cause(d: dict, f: dict, evidence=(), public=False) -> tuple[str, str, list[str]]:
     """(root cause, confidence, what is still unknown)"""
     app = f.get(d["env"] or "prod") or {}
     boot, kind = f.get("server_minutes_up"), d["kind"]
+    seen = {e["code"]: e for e in evidence}
+    who = lambda code: "A person" if public else f"User '{seen[code]['user']}'"  # noqa: E731
+    if kind == "database_down" and "manual_db" in seen:
+        return f"{who('manual_db')} stopped the database with a command on the server. It did not crash.", "high", ["Why it was stopped without turning maintenance on."]
+    if kind == "database_down" and "server_oom" in seen:
+        return "The server ran out of memory, and Linux ended processes to recover.", "medium", ["Which program used the memory."]
+    if kind == "database_down" and "db_terminated" in seen:
+        return "Oracle hit an internal error and ended itself.", "high", ["What triggered the internal error. The database alert log has the details."]
+    if kind == "app_stopped" and "manual_app" in seen:
+        return (f"{who('manual_app')} set the number of copies to 0 with a command on the server, outside this agent. The app did not crash.", "high",
+                ["Why it was stopped without turning maintenance on."])
     if kind == "database_down":
         if boot is not None and boot < 30:
             return "The server restarted, and the database did not come back with it.", "medium", ["Why the server restarted."]
@@ -92,6 +103,25 @@ def _cause(d: dict, f: dict) -> tuple[str, str, list[str]]:
     return d["summary"], d["confidence"], ["The exact trigger."]
 
 
+GAP = {
+    "database_down": "There is one database and no standby, so any stop is an outage.",
+    "app_stopped": "Administrators can stop the app directly, without approval or a recorded reason.",
+    "bad_release": "The version had passed dev, so the checks there did not catch it.",
+    "out_of_memory": "Kubernetes ends a copy at its limit. Nothing warned earlier.",
+    "backup_missing": "A missed backup is not repeated automatically.",
+}
+
+
+def _metrics(incident, evidence) -> dict:
+    """Times that companies track. 'began' is known only when a log shows the moment."""
+    causes = [e["time"] for e in evidence if e["time"] and e["code"] in ("manual_app", "manual_db", "server_oom", "db_terminated", "db_shutdown", "pod_ended")]
+    opened, resolved = incident["opened"], incident["resolved"]
+    began = max((t for t in causes if t <= opened), default=None)
+    started = next((e["time"] for e in incident["events"] if e["kind"] == "started"), None)
+    return {"began": began, "detect": opened - began if began else None, "respond": started - opened if started else None,
+            "restore": resolved - (began or opened) if resolved else None}
+
+
 def _measured(d: dict, f: dict) -> list[str]:
     out = list(d.get("evidence") or [])
     for key, text in (("memory_percent", "Server memory: {:.0f}%"), ("cpu_percent", "Server CPU: {:.0f}%"), ("disk_percent", "Disk: {:.0f}%")):
@@ -106,7 +136,8 @@ def _measured(d: dict, f: dict) -> list[str]:
 def build(incident: dict, *, public=False) -> dict:
     """incident: id, opened, resolved, rule, ai, facts, events. The public version leaves out internal details."""
     rule, ai, facts = incident["rule"], incident["ai"], incident["facts"] or {}
-    cause, confidence, unknown = _cause(rule, facts)
+    found = incident.get("evidence") or []
+    cause, confidence, unknown = _cause(rule, facts, found, public)
     prevent, _ = PLAYBOOK.get(rule["kind"], ([], []))
     where = NAMES.get(rule["env"], "")
     impact = OFFLINE.get(rule["kind"]) or {
@@ -128,9 +159,23 @@ def build(incident: dict, *, public=False) -> dict:
     if incident.get("old"):
         fix = "Not recorded. This incident is older than the timeline feature."
     events = [{"time": e["time"], "kind": e["kind"], "text": e["public"] if public else e["text"]} for e in incident["events"]]
+    plan = workaround(ai if ai and ai["action"] else rule)
+    evidence = [{k: e[k] for k in ("time", "source", "text")} for e in found] + \
+        [{"time": None, "source": "Monitoring", "text": x} for x in _measured(rule, facts)]
+    if not public:                        # what the logs show belongs in the story
+        events = sorted([{"time": e["time"], "kind": "evidence", "text": e["text"]} for e in found
+                         if e["time"] and (e["time"] <= incident["opened"])] + events, key=lambda e: e["time"])
+    whys = [("Why was the service affected?", rule["summary"]), ("Why did that happen?", cause)]
+    if rule["kind"] in GAP:
+        whys.append(("Why could it happen?", GAP[rule["kind"]]))
+    whys.append(("What is behind it?", "Not known yet: " + unknown[0] if unknown else "Nothing further."))
+    phase = "open" if not [e for e in incident["events"] if e["kind"] == "started"] else "working"
     return {
-        "id": incident["id"], "title": rule["title"], "opened": incident["opened"], "resolved": incident["resolved"],
+        "id": incident["id"], "title": rule["title"], "opened": incident["opened"], "resolved": incident["resolved"], "public": public,
         "what_happened": rule["summary"], "impact": impact, "cause": cause, "confidence": confidence, "unknown": unknown,
-        "measured": [] if public else _measured(rule, facts), "timeline": events, "fix": fix, "prevention": prevent,
+        "evidence": [] if public else evidence, "timeline": events, "fix": fix, "workaround": plan["title"], "whys": whys,
+        "actions": [{"type": "Corrective", "text": "Find out: " + u[0].lower() + u[1:]} for u in unknown] + [{"type": "Preventive", "text": x} for x in prevent],
+        "data_loss": "Not checked automatically" if rule["kind"].startswith("database") else "None expected",
+        "metrics": _metrics(incident, [] if public else found), "tickets": tickets.describe(incident, phase),
         "ai": None if public or not ai else {"summary": ai["summary"], "evidence": ai["evidence"], "next_step": ai["next_step"]},
     }
