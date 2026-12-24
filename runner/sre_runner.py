@@ -6,18 +6,22 @@ itself, asks the policy, and runs fixed commands. It never runs text it was give
 """
 import collections
 import datetime
+import hashlib
 import json
 import os
 import pathlib
 import pwd
 import re
+import shutil
 import socket
 import socketserver
+import sqlite3
 import struct
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, "/opt/sre-runner")
@@ -51,6 +55,11 @@ TOOL_PACKAGES = ("grafana", "ntfy")
 PACKAGE = re.compile(r"[a-z0-9][a-z0-9+.:-]{0,100}")
 NOT_PATCHED = re.compile(r"docker|containerd|runc|k3s|oracle|linux-(image|modules)")     # updating these stops containers or needs a plan
 REBOOT_FLAG = pathlib.Path("/var/run/reboot-required")
+K3S = pathlib.Path("/usr/local/bin/k3s")
+K3S_DB = pathlib.Path("/var/lib/rancher/k3s/server/db/state.db")
+K3S_CHANNEL = "https://update.k3s.io/v1-release/channels/stable"
+K3S_FILES = "https://github.com/k3s-io/k3s/releases/download/"
+K3S_VERSION = re.compile(r"v1\.(\d{1,3})\.(\d{1,3})\+k3s(\d{1,2})")
 KUBECTL = ("/usr/local/bin/k3s", "kubectl")
 
 _lock = threading.Lock()
@@ -266,16 +275,132 @@ def check_database():
             f"fullest storage area {full}%, broken objects {broken}, blocked sessions {blocked}.")
 
 
-def tune_database():
-    for env in policy.ENVS:
-        sql(f"begin dbms_stats.gather_schema_stats('{DB_SCHEMA}'); dbms_utility.compile_schema('{DB_SCHEMA}', compile_all => false); end;\n/",
-            pdb=PDB[env], timeout=900)
-    return "Statistics are fresh in production and dev."
+def tune_database(env):
+    sql(f"begin dbms_stats.gather_schema_stats('{DB_SCHEMA}'); dbms_utility.compile_schema('{DB_SCHEMA}', compile_all => false); end;\n/",
+        pdb=PDB[env], timeout=900)
+    return "Statistics are fresh."
 
 
 def test_backup(env):
     run(BACKUP_TOOL, "test", env, timeout=1800)
     return "The newest backup restores without errors. The temporary copy was removed."
+
+
+def prepare_database_upgrade():
+    health = check_database()
+    if not health.startswith("Healthy"):
+        raise StepFailed("not ready. " + health)
+    free = shutil.disk_usage("/").free // 10**9
+    if free < 15:
+        raise StepFailed(f"not ready: {free} GB of disk space is free, and an upgrade needs 15")
+    backup_now()
+    for env in policy.ENVS:
+        test_backup(env)
+    return f"Ready. Both new backups restore, and {free} GB of disk is free. {health.split('. ')[1]}. Next: a snapshot of the server, then follow the guide."
+
+
+def k3s_version():
+    found = K3S_VERSION.search(run(str(K3S), "--version"))
+    if not found:
+        raise StepFailed("the installed Kubernetes version is not readable")
+    return found
+
+
+def newest_k3s():
+    """The stable channel answers with a redirect to the release. Only the version number in it is used."""
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_):
+            return None
+    try:
+        urllib.request.build_opener(Stay).open(K3S_CHANNEL, timeout=20).close()
+        where = ""
+    except urllib.error.HTTPError as e:
+        where = e.headers.get("Location", "")
+    except OSError as e:
+        raise StepFailed(f"the list of Kubernetes versions is not reachable ({type(e).__name__})") from None
+    found = K3S_VERSION.fullmatch(where.rsplit("/", 1)[-1].replace("%2B", "+"))
+    if not found:
+        raise StepFailed("the newest Kubernetes version is not readable")
+    return found
+
+
+def numbers(version):
+    return tuple(int(n) for n in version.groups())
+
+
+def check_kubernetes():
+    nodes = json.loads(run(*KUBECTL, "get", "nodes", "-o", "json"))["items"]
+    ready = all(any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"]) for n in nodes)
+    pods = json.loads(run(*KUBECTL, "get", "pods", "-A", "-o", "json"))["items"]
+    bad = [p for p in pods if p["status"].get("phase") != "Succeeded" and not all(c["ready"] for c in p["status"].get("containerStatuses", [{"ready": False}]))]
+    now, new = k3s_version(), newest_k3s()
+    update = f"Version {new[0]} is available" if numbers(new) > numbers(now) else "This is the newest stable version"
+    return f"{'Healthy' if ready and not bad else 'Needs attention'}. Kubernetes {now[0]}. {update}. Containers not ready: {len(bad)} of {len(pods)}."
+
+
+def download(url):
+    try:
+        with urllib.request.urlopen(url, timeout=120) as r:
+            return r.read(200_000_000)
+    except OSError as e:
+        raise StepFailed(f"the download failed ({type(e).__name__})") from None
+
+
+def wait_kubernetes(version):
+    for _ in range(60):
+        try:
+            nodes = json.loads(run(*KUBECTL, "get", "nodes", "-o", "json"))["items"]
+            if nodes and all(n["status"]["nodeInfo"]["kubeletVersion"] == version and
+                             any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"]) for n in nodes):
+                break
+        except (StepFailed, ValueError, subprocess.TimeoutExpired):
+            pass
+        time.sleep(5)
+    else:
+        raise StepFailed("Kubernetes was not ready after 5 minutes")
+    for env in policy.ENVS:
+        if replicas(env):
+            wait_ready(env)
+
+
+def upgrade_kubernetes():
+    now, new = k3s_version(), newest_k3s()
+    if numbers(new) <= numbers(now):
+        return f"Nothing to do: {now[0]} is the newest stable version."
+    if numbers(new)[0] - numbers(now)[0] > 1:       # Kubernetes supports one minor version at a time
+        raise StepFailed(f"{new[0]} is more than one step ahead of {now[0]}. A person must install the versions between")
+    base = K3S_FILES + new[0].replace("+", "%2B") + "/"
+    sums = dict(reversed(line.split()) for line in download(base + "sha256sum-amd64.txt").decode().splitlines() if len(line.split()) == 2)
+    program = download(base + "k3s")
+    if not sums.get("k3s") or hashlib.sha256(program).hexdigest() != sums["k3s"]:
+        raise StepFailed("the download does not match its checksum. Nothing was changed")
+    keep = STATE_DIR / "kubernetes-before-upgrade"
+    keep.mkdir(mode=0o700, exist_ok=True)
+    shutil.copy2(K3S, keep / "k3s")
+    source, copy = sqlite3.connect(f"file:{K3S_DB}?mode=ro", uri=True), sqlite3.connect(keep / "state.db")
+    try:
+        source.backup(copy)
+    finally:
+        source.close()
+        copy.close()
+    fresh = K3S.with_name("k3s.new")
+    fresh.write_bytes(program)
+    fresh.chmod(0o755)
+    try:
+        os.replace(fresh, K3S)
+        run("systemctl", "restart", "k3s", timeout=300)      # running containers stay up
+        wait_kubernetes(new[0])
+    except (StepFailed, subprocess.TimeoutExpired, OSError):
+        run("systemctl", "stop", "k3s", timeout=300, check=False)
+        shutil.copy2(keep / "k3s", fresh)
+        os.replace(fresh, K3S)
+        for ending in ("-wal", "-shm"):
+            pathlib.Path(f"{K3S_DB}{ending}").unlink(missing_ok=True)
+        shutil.copyfile(keep / "state.db", K3S_DB)
+        run("systemctl", "start", "k3s", timeout=300)
+        wait_kubernetes(now[0])
+        raise StepFailed(f"{new[0]} did not work. {now[0]} was put back and is healthy") from None
+    return f"Upgraded from {now[0]} to {new[0]}. The app is healthy."
 
 
 def clean_database_logs():

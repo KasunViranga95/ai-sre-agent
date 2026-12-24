@@ -31,7 +31,7 @@ const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit"
 const span = (s) => s < 90 ? `${Math.max(1, Math.round(s))} seconds` : s < 5400 ? `${Math.round(s / 60)} minutes` : `${(s / 3600).toFixed(1)} hours`;
 const ENV = { prod: "Production", dev: "Dev" };
 const PHASE = { open: ["bad", "Open"], working: ["warn", "Workaround running"], checking: ["warn", "Checking recovery"], failed: ["bad", "Workaround did not solve it"], resolved: ["good", "Resolved"] };
-let me, view, rules, scenes, tab = "Overview", scene = "database_down", sim = null, timer, simTimer;
+let me, view, rules, scenes, target = "dev", tab = "Overview", scene = "database_down", sim = null, timer, simTimer;
 const prompted = new Set();
 
 async function api(path, body) {
@@ -232,14 +232,21 @@ const pages = {
     const row = (a, env) => {
       const v = view.verdicts[`${a.name}:${env}`] ?? { allowed: false, reason: "The runner is not answering." };
       return el("div", { className: "card" }, el("div", {}, el("h3", { textContent: a.title + (env ? ` (${ENV[env]})` : "") }), p(v.allowed ? a.effect : v.reason, "quiet small-text")),
-        el("button", { textContent: a.name.startsWith("restart") ? "Restart…" : a.outage ? "Stop…" : "Run…", className: "small " + (a.outage ? "danger" : ""), disabled: !v.allowed, onclick: () => confirmAction(a.name, env ? { env } : {}) }));
+        el("button", { textContent: a.name.startsWith("restart") ? "Restart…" : a.name.startsWith("upgrade") ? "Upgrade…" : a.outage ? "Stop…" : "Run…", className: "small " + (a.outage ? "danger" : ""), disabled: !v.allowed, onclick: () => confirmAction(a.name, env ? { env } : {}) }));
     };
     const q = el("input", { id: "q", maxLength: 500, placeholder: "Why is production down?" }), out = el("div");
     const ask = async (e) => { e.preventDefault(); out.replaceChildren(p("Thinking…", "quiet")); try { const d = await api("ask", { text: q.value }); out.replaceChildren(el("div", { className: "card" }, el("h3", { textContent: d.title }), p(d.summary), d.evidence.length ? list(d.evidence) : "", p("Next step: " + d.next_step), d.action ? btn(`Start: ${titleOf(d.action)}`, () => confirmAction(d.action, d.params, true)) : "")); } catch (x) { out.replaceChildren(p(x.message, "no")); } };
-    const group = (title, names) => [h2(title), el("div", { className: "actions" }, rules.actions.filter((a) => names.includes(a.name)).flatMap((a) => (a.params.env ?? [""]).map((env) => row(a, env))))];
+    const cards = (names, env) => el("div", { className: "actions" }, rules.actions.filter((a) => names.includes(a.name)).map((a) => row(a, a.params.env ? env : "")));
+    const pick = (env, note) => { const b = btn("", () => { target = env; draw(); }, "pick"); b.append(el("strong", { textContent: ENV[env] }), el("span", { textContent: note })); b.setAttribute("aria-pressed", target === env); return b; };
+    const group = (title, names) => [h2(title), cards(names)];
     return [el("h1", { textContent: "Controls" }), p("Everything here changes the real system. The safety gate checks each request.", "quiet"),
       el("form", { onsubmit: ask }, el("label", { htmlFor: "q", textContent: "Ask the agent" }), el("div", { className: "row" }, el("div", { className: "grow" }, q), el("button", { textContent: "Ask" }))), out,
-      group("Everything", ["start_all", "stop_all", "maintenance_on", "maintenance_off"]), group("Application", ["start_app", "stop_app", "restart_app", "scale_app"]), group("Database", ["start_database", "stop_database", "restart_database"]), group("Database care", ["check_database", "tune_database", "backup_now", "test_backup", "clean_database_logs"]), group("Patches and updates", ["update_app", "update_system", "update_tools"])];
+      h2("Choose an environment"), el("div", { className: "picks", role: "group", ariaLabel: "Environment" }, pick("dev", "For tests"), pick("prod", "Real users")),
+      el("section", { className: "card env " + target }, el("h2", { textContent: ENV[target] }), p("These actions change only " + (target === "prod" ? "production." : "dev."), "quiet small-text"),
+        cards(["start_app", "stop_app", "restart_app", ...(target === "prod" ? ["scale_app", "update_app"] : []), "tune_database", "test_backup"], target)),
+      el("h2", { textContent: "Shared by production and dev" }), p("Both run on one server with one Oracle and one Kubernetes, so these actions affect both.", "quiet small-text"),
+      group("Everything", ["start_all", "stop_all", "maintenance_on", "maintenance_off"]), group("Database", ["start_database", "stop_database", "restart_database", "check_database", "backup_now", "clean_database_logs", "prepare_database_upgrade"]),
+      group("Kubernetes", ["check_kubernetes", "upgrade_kubernetes"]), group("Server", ["update_system", "update_tools"])];
   },
   Simulator() {
     const s = scenes.find((x) => x.id === scene), d = s.diagnosis[0], ex = s.example, out = el("p", { role: "status" });

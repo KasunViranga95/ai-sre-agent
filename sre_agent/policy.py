@@ -39,8 +39,14 @@ ACTIONS = {a.name: a for a in (
     Action("backup_now", "Back up now", "Exports the production and dev databases."),
     Action("restart_database", "Restart database", "Stops the app, restarts Oracle, then brings back the same copies. Offline for a few minutes.", {}, True, 2),
     Action("check_database", "Check database health", "Reads size, free space, broken objects and blocked sessions. Changes nothing."),
-    Action("tune_database", "Tune database", "Refreshes Oracle's statistics and recompiles broken objects. Data stays as it is.", {}, False, 2),
+    Action("tune_database", "Tune database", "Refreshes this database's statistics and recompiles broken objects. Data stays as it is.", _ENV, False, 2),
     Action("test_backup", "Test a backup", "Restores the newest backup into a temporary area in dev, checks it, then removes that copy.", _ENV, False, 2),
+    Action("prepare_database_upgrade", "Prepare a database upgrade",
+           "Checks health and disk space, backs up, and proves that both backups restore. A person then installs the new Oracle release.", {}, False, 2),
+    Action("check_kubernetes", "Check Kubernetes", "Reads the state of the server and its containers, and looks for a newer version. Changes nothing."),
+    Action("upgrade_kubernetes", "Upgrade Kubernetes",
+           "Installs the newest stable version, one step at a time. Saves the old one first and puts it back if anything fails. The app normally keeps running.",
+           {}, True, 1),
     Action("clean_database_logs", "Clean database logs", "Removes Oracle's diagnostic files older than 14 days. No data and no backups.", {}, False, 2),
     Action("update_system", "Patch the server", "Backs up the databases, then installs Ubuntu updates. Leaves Oracle, Docker, Kubernetes and the kernel alone.", {}, False, 1),
     Action("update_app", "Release a version", "Releases a version that already passed dev.", {"version": VERSION}, False, 2),
@@ -117,7 +123,7 @@ def evaluate(name, params, s: State) -> Verdict:
         return no(f"Limit reached: {MAX_ACTIONS_PER_HOUR} actions an hour in total.")
 
     needs_db = ("start_app", "restart_app", "scale_app", "backup_now", "update_app", "restart_database", "check_database",
-                "tune_database", "test_backup", "update_system")
+                "tune_database", "test_backup", "prepare_database_upgrade", "update_system")
     if name in needs_db and not s.database_up:
         return no("The database is down. Start it first.")
 

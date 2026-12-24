@@ -188,8 +188,8 @@ def test_patching_stops_when_the_backup_fails(r, monkeypatch):
     assert not finish(r, "update_system")["ok"] and not [c for c in r.calls if c[0] == "apt-get"]
 
 
-def test_tuning_covers_both_databases_and_backup_test_uses_the_tool(r):
-    assert finish(r, "tune_database")["ok"] and {a for c in r.calls for a in c if "ORACLE_PDB_SID" in a} == {"ORACLE_PDB_SID=FREEPDB1", "ORACLE_PDB_SID=DEVPDB"}
+def test_database_care_touches_only_the_chosen_environment(r):
+    assert finish(r, "tune_database", env="dev")["ok"] and {a for c in r.calls for a in c if "ORACLE_PDB_SID" in a} == {"ORACLE_PDB_SID=DEVPDB"}
     assert finish(r, "test_backup", env="prod")["ok"] and ("/usr/local/sbin/erp-backup", "test", "prod") in r.calls
 
 
@@ -207,3 +207,66 @@ def test_updates_never_restart_services(tmp_path):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     assert m.run("sh", "-c", "echo $NEEDRESTART_SUSPEND") == "1"
+
+
+@pytest.fixture
+def k3s(r, monkeypatch, tmp_path):
+    """A pretend Kubernetes: the version is the text inside the program file."""
+    import hashlib
+    import json
+    import sqlite3
+    r.K3S, r.K3S_DB, r.STATE_DIR = tmp_path / "k3s", tmp_path / "state.db", tmp_path
+    r.K3S.write_text("v1.37.4+k3s1")
+    db = sqlite3.connect(r.K3S_DB)
+    db.execute("create table t(x)")
+    db.commit()
+    db.close()
+    r.newest, r.broken, r.tampered, real = "v1.38.1+k3s1", False, False, r.run
+
+    def run(*a, **k):
+        real(*a, **k)
+        if "--version" in a:
+            return "k3s version " + r.K3S.read_text()
+        version = "none" if r.broken and r.K3S.read_text() == r.newest else r.K3S.read_text()
+        return json.dumps({"items": [{"status": {"nodeInfo": {"kubeletVersion": version}, "conditions": [{"type": "Ready", "status": "True"}]}}]}) if "nodes" in a else ""
+
+    def download(url):
+        return (hashlib.sha256(r.newest.encode()).hexdigest() + "  k3s\n").encode() if url.endswith(".txt") else b"changed" if r.tampered else r.newest.encode()
+    monkeypatch.setattr(r, "run", run)
+    monkeypatch.setattr(r, "download", download)
+    monkeypatch.setattr(r, "newest_k3s", lambda: r.K3S_VERSION.fullmatch(r.newest))
+    monkeypatch.setattr(r.time, "sleep", lambda _: None)
+    return r
+
+
+def upgrade(r):
+    try:
+        return r.upgrade_kubernetes()
+    except r.StepFailed as e:
+        return "failed: " + str(e)
+
+
+def test_kubernetes_upgrade(k3s):
+    assert "Upgraded from v1.37.4+k3s1 to v1.38.1+k3s1" in upgrade(k3s) and k3s.K3S.read_text() == "v1.38.1+k3s1"
+    assert "Nothing to do" in upgrade(k3s)
+
+
+def test_a_failed_kubernetes_upgrade_goes_back(k3s):
+    k3s.broken = True
+    assert "was put back" in upgrade(k3s) and k3s.K3S.read_text() == "v1.37.4+k3s1" and k3s.K3S_DB.exists()
+
+
+@pytest.mark.parametrize("newest,tampered,word", [("v1.38.1+k3s1", True, "checksum"), ("v1.39.0+k3s1", False, "more than one step"), ("v1.36.9+k3s1", False, "Nothing to do")])
+def test_kubernetes_upgrade_refuses_risky_versions(k3s, newest, tampered, word):
+    k3s.newest, k3s.tampered = newest, tampered
+    assert word in upgrade(k3s) and k3s.K3S.read_text() == "v1.37.4+k3s1" and ("systemctl", "restart", "k3s") not in k3s.calls
+
+
+def test_preparing_a_database_upgrade_proves_the_backups(r, monkeypatch):
+    monkeypatch.setattr(r, "check_database", lambda: "Healthy. Oracle 23.26.4.0.0, 1.9 of 12 GB used, more.")
+    monkeypatch.setattr(r.shutil, "disk_usage", lambda _: type("D", (), {"free": 30 * 10**9}))
+    job = finish(r, "prepare_database_upgrade")
+    assert job["ok"] and job["message"].startswith("Ready") and "Oracle 23.26.4.0.0" in job["message"]
+    assert [c[-1] for c in r.calls if c[0] == r.BACKUP_TOOL] == ["prod", "dev"]
+    monkeypatch.setattr(r, "check_database", lambda: "Needs attention: x. More.")
+    assert not finish(r, "prepare_database_upgrade")["ok"]

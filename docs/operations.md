@@ -52,7 +52,8 @@ See [ServiceNow](servicenow.md).
 | Ubuntu | **Patch the server**. It makes a backup first. Only an updated program itself may restart, never Oracle or Kubernetes |
 | Grafana and ntfy | **Update monitoring tools** |
 | The application | **Release a version** |
-| Kernel, Docker, Kubernetes | By a person, in a planned outage. They need a restart of the server or its containers |
+| Kubernetes | **Upgrade Kubernetes**. It checks the download, saves the old version and its data, and puts them back if the new one fails |
+| Kernel, Docker | By a person, in a planned outage. They need a restart of the server or its containers |
 | Oracle | By a person, see below |
 
 Oracle Database Free has no small patches. Each update is a complete new release that replaces the program files, and going back
@@ -60,7 +61,7 @@ means restoring. The agent therefore has no button for it:
 
 1. Run **Check database health** and note the version. Compare it with the newest release on Oracle's download page.
 2. Read Oracle's installation guide for that release.
-3. Run **Back up now**, then **Test a backup** for production and dev.
+3. Run **Prepare a database upgrade**. It backs up and proves that both backups restore.
 4. Make a snapshot of the whole server at the hosting provider, and try the update on a copy of it.
 5. Run **Stop everything**, install the release as the guide says, then run **Start everything** and **Check database health**.
 
