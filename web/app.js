@@ -126,14 +126,47 @@ function startButton(i, close) {
   return b;
 }
 
+const manual = (i) => i.rule.kind === "manual";
+async function reload() { view = await api("status"); draw(); }
+
+/** For people who may act: acknowledge an alert, or resolve an incident that a person created. */
+function ticketButton(i, close) {
+  if (!me.operator || i.resolved) return null;
+  if (manual(i)) return btn("Resolve", () => resolveForm(i), "small");
+  if (i.tickets.alert_state !== "Active") return null;
+  return btn("Acknowledge", async (e) => { e.target.disabled = true; try { await api(`incidents/${i.id}/acknowledge`, {}); close?.(); } catch (x) { alert(x.message); } await reload(); }, "plain small");
+}
+
+/** A dialog with labelled fields. fields: [name, label, input] */
+function formDialog(title, note, fields, action, send) {
+  const error = el("p", { className: "no", role: "alert" }), go = el("button", { textContent: action });
+  const submit = async (e) => { e.preventDefault(); go.disabled = true; try { await send(Object.fromEntries(fields.map(([n, , f]) => [n, f.value]))); $("dialog").close(); await reload(); } catch (x) { error.textContent = x.message; go.disabled = false; } };
+  open(false, el("h2", { textContent: title }), p(note, "quiet"), el("form", { onsubmit: submit }, fields.flatMap(([n, label, f]) => { f.id = "f-" + n; return [el("label", { htmlFor: f.id, textContent: label }), f]; }), error,
+    el("div", { className: "row buttons" }, go, btn("Cancel", () => $("dialog").close(), "plain"))));
+}
+const choose = (options, value) => { const s = el("select", {}, options.map(([v, t]) => el("option", { value: v, textContent: t }))); s.value = value; return s; };
+const LEVELS = [["1", "High"], ["2", "Medium"], ["3", "Low"]];
+function createForm() {
+  formDialog("Create an incident", "For a problem that monitoring did not find. Do not enter passwords or customer data.", [
+    ["title", "Short description", el("input", { required: true, minLength: 4, maxLength: 120 })], ["description", "What is happening?", el("textarea", { required: true, minLength: 4, maxLength: 2000, rows: 4 })],
+    ["env", "Service", choose([["prod", "Mini ERP (production)"], ["dev", "Mini ERP (dev)"], ["", "Mini ERP platform"]], "prod")], ["category", "Category", choose(["Software", "Database", "Hardware", "Network"].map((x) => [x, x]), "Software")],
+    ["impact", "Impact", choose(LEVELS, "2")], ["urgency", "Urgency", choose(LEVELS, "2")],
+  ], "Create incident", (v) => api("incidents", { ...v, env: v.env || null, impact: +v.impact, urgency: +v.urgency }));
+}
+function resolveForm(i) {
+  formDialog(`Resolve ${i.tickets.incident}`, "Your answers go into the root cause report.", [
+    ["cause", "Root cause", el("textarea", { required: true, minLength: 4, maxLength: 1000, rows: 3 })], ["fix", "How was it solved?", el("textarea", { required: true, minLength: 4, maxLength: 1000, rows: 3 })],
+  ], "Resolve incident", (v) => api(`incidents/${i.id}/resolve`, v));
+}
+
 function incidentCard(i, compact) {
-  const [t, text] = PHASE[i.phase], live = !i.resolved;
+  const [t, text] = i.phase === "open" && i.tickets.alert_state === "Acknowledged" ? ["warn", "Acknowledged"] : PHASE[i.phase], live = !i.resolved;
   return el("article", { className: `card incident ${i.resolved ? "done" : t === "warn" ? "warn" : "open"}` },
     el("div", { className: "row" }, el("h3", { className: "grow", textContent: i.rule.title }), badge(t, text)),
     p([i.tickets.incident, i.tickets.problem, "Priority " + i.tickets.priority].join(" · "), "small-text"), el("div", { className: "row" }, snLinks(i, "incident", "problem")),
     p(`${when(i.opened)} · ${i.resolved ? "lasted " + span(i.resolved - i.opened) : "open for " + span(Date.now() / 1000 - i.opened)}`, "quiet small-text"),
-    p((i.ai ?? i.rule).summary), live && steps(i.phase), live && !compact && planBox(i.workaround, i.phase, startButton(i)),
-    el("div", { className: "row" }, btn(live ? "View report so far" : "View report and root cause", () => showReport(i.report, `/api/incidents/${i.id}/report.pdf`), "plain small")));
+    p((i.ai ?? i.rule).summary), live && !manual(i) && steps(i.phase), live && !compact && !manual(i) && planBox(i.workaround, i.phase, startButton(i)),
+    el("div", { className: "row" }, ticketButton(i), btn(live ? "View report so far" : "View report and root cause", () => showReport(i.report, `/api/incidents/${i.id}/report.pdf`), "plain small")));
 }
 
 // ---------------------------------------------------------------- report
@@ -143,8 +176,8 @@ function showReport(r, pdf) {
   const save = el("a", { className: "button", href: pdf, download: "", textContent: "Download PDF" });
   const fact = (a, b) => el("div", {}, el("p", { className: "label", textContent: a }), p(b));
   open(true, el("div", { className: "row" }, badge(r.resolved ? "good" : "bad", r.resolved ? "Resolved" : "Still open"), r.simulated && badge("", "Simulation")), el("h1", { textContent: r.title }),
-    p(`${k.incident} · ${k.problem} · ${k.alert}`, "quiet"),
-    el("div", { className: "facts" }, fact("Priority", k.priority), fact("Service", k.service), fact("Detected", when(r.opened)), fact("Time to detect", m.detect === null ? "Not known" : span(m.detect)), fact("Time to restore", m.restore === null ? "Still open" : span(m.restore)), fact("Same problem, 30 days", String(k.occurrences))),
+    p([k.incident, k.problem, k.alert].filter(Boolean).join(" · "), "quiet"),
+    el("div", { className: "facts" }, fact("Priority", k.priority), fact("Service", k.service), fact("Detected", when(r.opened)), fact("Time to detect", m.detect === null ? "Not known" : span(m.detect)), fact("Time to acknowledge", m.acknowledge == null ? "Not acknowledged" : span(m.acknowledge)), fact("Time to restore", m.restore === null ? "Still open" : span(m.restore)), fact("Same problem, 30 days", String(k.occurrences))),
     h2("What happened"), p(r.what_happened), p("Impact: " + r.impact),
     h2("Root cause"), el("div", { className: "cause" }, el("h3", { textContent: r.cause }), p(`Confidence: ${r.confidence}`, "quiet small-text")),
     el("p", { className: "label", textContent: "Asking why" }), el("ol", {}, r.whys.map(([q, a]) => el("li", {}, el("strong", { textContent: q + " " }), a))),
@@ -176,17 +209,17 @@ const pages = {
       view.incidents.length ? view.incidents.map((i) => incidentCard(i)) : el("div", { className: "card" }, p("No incidents recorded yet."))];
   },
   Tickets() {
-    const all = view.incidents, sn = view.servicenow, tone = (p) => p[0] < 3 ? "bad" : p[0] === "3" ? "warn" : "";
+    const all = view.incidents, alerts = all.filter((i) => i.tickets.alert), sn = view.servicenow, tone = (p) => p[0] < 3 ? "bad" : p[0] === "3" ? "warn" : "";
     const count = (label, n) => el("div", { className: "card" }, el("p", { className: "label", textContent: label }), el("p", { className: "big", textContent: n }));
     const table = (title, head, rows) => [h2(`${title} (${rows.length})`), rows.length ? el("div", { className: "card scroll", tabIndex: 0, role: "region", ariaLabel: title }, el("table", {},
       el("thead", {}, el("tr", {}, head.map((x) => el("th", { textContent: x, scope: "col" })))), el("tbody", {}, rows.map((r) => el("tr", {}, r.map((c) => el("td", {}, ...[c].flat()))))))) : el("div", { className: "card" }, p("None yet."))];
     const link = (text, i) => btn(text, () => showReport(i.report, `/api/incidents/${i.id}/report.pdf`), "link");
     const problems = [...new Map(all.map((i) => [i.tickets.problem, i])).keys()].map((n) => all.filter((i) => i.tickets.problem === n));
-    return [el("h1", { textContent: "Tickets" }), p(sn?.enabled ? "The agent's tickets. They are also copied to ServiceNow." : "The agent's own tickets, organised like an IT service desk. This is not ServiceNow, which can be connected.", "quiet"),
-      el("div", { className: "counts" }, count("Open incidents", openIncidents().length), count("Resolved incidents", all.length - openIncidents().length), count("Problem records", problems.length)),
-      table("Incidents", ["Number", "Priority", "State", "Description", "Service", "Opened", "Time to restore", "Problem"], all.map((i) => [[link(i.tickets.incident, i), ...snLinks(i, "incident")], badge(tone(i.tickets.priority), i.tickets.priority), badge(i.resolved ? "good" : "bad", i.tickets.state), i.rule.title, i.tickets.service, when(i.opened), i.report.metrics.restore === null ? "Still open" : span(i.report.metrics.restore), i.tickets.problem])),
+    return [el("div", { className: "row" }, el("h1", { className: "grow", textContent: "Tickets" }), me.operator && btn("Create incident", createForm)), p(sn?.enabled ? "The agent's tickets. They are also copied to ServiceNow." : "The agent's own tickets, organised like an IT service desk. This is not ServiceNow, which can be connected.", "quiet"),
+      el("div", { className: "counts" }, count("Alerts to acknowledge", alerts.filter((i) => i.tickets.alert_state === "Active").length), count("Open incidents", openIncidents().length), count("Resolved incidents", all.length - openIncidents().length), count("Problem records", problems.length)),
+      table("Incidents", ["Number", "Priority", "State", "Description", "Service", "Opened", "Time to restore", "Problem"], all.map((i) => [[link(i.tickets.incident, i), ...snLinks(i, "incident")], badge(tone(i.tickets.priority), i.tickets.priority), [badge(i.resolved ? "good" : i.tickets.state === "New" ? "bad" : "warn", i.tickets.state), manual(i) && ticketButton(i)].filter(Boolean), i.rule.title, i.tickets.service, when(i.opened), i.report.metrics.restore === null ? "Still open" : span(i.report.metrics.restore), i.tickets.problem])),
       table("Problems", ["Number", "Description", "Root cause", "Confidence", "State", "Incidents"], problems.map((g) => [[link(g[0].tickets.problem, g[0]), ...snLinks(g.find((i) => i.servicenow?.problem) ?? g[0], "problem")], g[0].rule.title, g[0].report.cause, g[0].report.confidence, g[0].tickets.problem_state, g.map((i) => i.tickets.incident).join(", ")])),
-      table("Alerts", ["Number", "Alert", "Category", "Detected", "State", "Incident"], all.map((i) => [link(i.tickets.alert, i), i.rule.title, i.tickets.category, when(i.opened), i.resolved ? "Cleared" : "Active", i.tickets.incident]))];
+      table("Alerts", ["Number", "Alert", "Category", "Detected", "State", "Incident"], alerts.map((i) => [link(i.tickets.alert, i), i.rule.title, i.tickets.category, when(i.opened), [badge({ Active: "bad", Acknowledged: "warn", Cleared: "good" }[i.tickets.alert_state], i.tickets.alert_state), ticketButton(i)].filter(Boolean), i.tickets.incident]))];
   },
   Activity() {
     const rows = view.activity.filter((a) => a.event !== "started");
@@ -267,12 +300,12 @@ function announce() {
   document.title = now.length ? `(${now.length}) Problem - AI SRE Agent` : "AI SRE Agent";
   bar.hidden = !now.length || tab === "Overview" || tab === "Incidents";
   if (now.length) bar.replaceChildren(icon("Incidents"), el("strong", { className: "grow", textContent: now.length === 1 ? now[0].rule.title : `${now.length} problems are open` }), btn("See what to do", () => go("Overview"), "small"));
-  const fresh = now.find((i) => i.phase === "open" && !prompted.has(i.id));
+  const fresh = now.find((i) => i.phase === "open" && !manual(i) && i.tickets.alert_state === "Active" && !prompted.has(i.id));
   if (!fresh || $("dialog").open) return;
   prompted.add(fresh.id);
   const close = () => $("dialog").close();
   open(false, el("div", { className: "row" }, badge("bad", "Problem found")), el("h2", { textContent: fresh.rule.title }), p((fresh.ai ?? fresh.rule).summary), planBox(fresh.workaround, "open", null),
-    el("div", { className: "row buttons" }, startButton(fresh, close), btn("View report so far", () => showReport(fresh.report, `/api/incidents/${fresh.id}/report.pdf`), "plain"), btn("Later", close, "plain")));
+    el("div", { className: "row buttons" }, startButton(fresh, close), ticketButton(fresh, close), btn("View report so far", () => showReport(fresh.report, `/api/incidents/${fresh.id}/report.pdf`), "plain"), btn("Later", close, "plain")));
 }
 
 // Each page has its own link, such as #tickets.

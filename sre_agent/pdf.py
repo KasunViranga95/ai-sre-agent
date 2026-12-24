@@ -96,7 +96,7 @@ def build(r: dict) -> bytes:
     if r.get("simulated"):
         story += [_p("This is a simulation. It did not happen on a real system.", CAUSE), Spacer(1, 6)]
     story.append(_facts([("Document", doc_id), ("Status", status.capitalize()), ("Incident", t["incident"]), ("Problem", t["problem"]),
-                         ("Alert", t["alert"]), ("Priority", t["priority"]), ("Impact / urgency", f"{t['impact']} / {t['urgency']}"),
+                         ("Alert", t["alert"] or "None, reported by a person"), ("Priority", t["priority"]), ("Impact / urgency", f"{t['impact']} / {t['urgency']}"),
                          ("Category", t["category"]), ("Prepared by", "AI SRE Agent (automatic)"), ("Incident state", t["state"])]))
     story += section("Executive summary", _p(f"{r['title']}. {r['what_happened']} {r['impact']}"), Spacer(1, 3), _p(f"Root cause: {r['cause']}"), Spacer(1, 3), _p(r["fix"]))
     story += section("Impact and service levels", _facts([
@@ -104,6 +104,7 @@ def build(r: dict) -> bytes:
         ("Detected", stamp(r["opened"])), ("Service restored", stamp(r["resolved"])), ("Time to detect", length(m["detect"])),
         ("Time to respond", length(m["respond"]) if m["respond"] is not None else "No action was needed or taken"),
         ("Time to restore", length(m["restore"]) if m["restore"] is not None else "Still open"),
+        ("Time to acknowledge", length(m["acknowledge"]) if m["acknowledge"] is not None else "Not acknowledged"),
         ("Same problem, 30 days", f"{t['occurrences']} time{'s' if t['occurrences'] != 1 else ''}"), ("Data loss", r["data_loss"])]))
     story += section("Timeline", _grid(["Time", "Event"], [(stamp(e["time"]), e["text"]) for e in r["timeline"]], (.28, .72)))
     box = Table([[[_p(r["cause"], CAUSE), _p(f"Confidence: {r['confidence']}", SMALL)]]], [WIDTH])

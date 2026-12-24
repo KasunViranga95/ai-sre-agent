@@ -46,7 +46,7 @@ class Store:
         planned = any(d.kind == "planned_stop" for d in found)
         opened = []
         with self.lock, self.db:
-            active = {r["key"]: r["id"] for r in self.db.execute("select id,key from incidents where resolved is null")}
+            active = {r["key"]: r["id"] for r in self.db.execute("select id,key from incidents where resolved is null and key not like 'manual:%'")}
             self.seen = {k: self.seen.get(k, 0) + 1 for k in current}
             for key, d in current.items():
                 if key in active:
@@ -66,6 +66,35 @@ class Store:
                     self._event(i, "resolved", "Closed: maintenance was turned on" if planned else "Two checks confirmed recovery", now=now)
                     self.gone.pop(i)
         return opened
+
+    def create(self, d: Diagnosis, manual: dict, by: str) -> int:
+        """An incident that a person reports. Only a person closes it, because monitoring cannot see it."""
+        with self.lock, self.db:
+            now = time.time()
+            cur = self.db.execute("insert into incidents(key,opened,rule,facts) values('',?,?,?)", (now, d.model_dump_json(), json.dumps({"manual": manual})))
+            self.db.execute("update incidents set key=? where id=?", (f"manual:{cur.lastrowid}", cur.lastrowid))
+            self._event(cur.lastrowid, "opened", f"{by} created this incident", now=now)
+            return cur.lastrowid
+
+    def acknowledge(self, incident_id: int, by: str) -> bool:
+        """Record that a person has seen an alert. False when it is over or was already acknowledged."""
+        with self.lock, self.db:
+            row = self.db.execute("select 1 from incidents where id=? and resolved is null and key not like 'manual:%' and not exists "
+                                  "(select 1 from events where incident=? and kind='acknowledged')", (incident_id, incident_id)).fetchone()
+            if row:
+                self._event(incident_id, "acknowledged", f"{by} acknowledged the alert", "An operator acknowledged the alert")
+            return bool(row)
+
+    def resolve(self, incident_id: int, cause: str, fix: str, by: str) -> bool:
+        """Close an incident that a person created."""
+        with self.lock, self.db:
+            row = self.db.execute("select facts from incidents where id=? and resolved is null and key like 'manual:%'", (incident_id,)).fetchone()
+            if row:
+                facts, now = json.loads(row["facts"]), time.time()
+                facts["manual"] |= {"cause": cause, "fix": fix}
+                self.db.execute("update incidents set resolved=?, facts=? where id=?", (now, json.dumps(facts), incident_id))
+                self._event(incident_id, "resolved", f"{by} resolved this incident", now=now)
+            return bool(row)
 
     def _check_workaround(self, i, now):
         last = self.db.execute("select kind,time from events where incident=? order by time desc, rowid desc limit 1", (i,)).fetchone()

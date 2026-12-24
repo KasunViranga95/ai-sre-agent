@@ -9,12 +9,13 @@ import socket
 import threading
 import time
 from contextlib import asynccontextmanager
+from typing import Annotated, Literal
 
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from . import policy, report, tickets
-from .diagnose import Claude, by_rules
+from .diagnose import Claude, Diagnosis, by_rules
 from .facts import Facts, collect, trends
 from .servicenow import ServiceNow
 from .store import Store
@@ -72,7 +73,7 @@ def public_view(view: dict) -> dict:
         "found": [{k: d[k] for k in fixed} for d in view["found"]],
         "incidents": [{"id": i["id"], "opened": i["opened"], "resolved": i["resolved"],
                        "rule": {k: i["rule"][k] for k in fixed}, "phase": i["phase"], "workaround": i["workaround"], "tickets": i["tickets"],
-                       "report": i["public_report"]} for i in view["incidents"]],
+                       "report": i["public_report"]} for i in view["incidents"] if i["rule"]["kind"] != "manual"],     # people type anything
         "trends": view["trends"],
         "activity": [{"time": a["time"], "event": a["event"], "title": a["title"], "ok": a["ok"]} for a in view["activity"]],
     }
@@ -183,6 +184,24 @@ class ActionRequest(BaseModel):
     incident: int | None = None
 
 
+def _text(least, most):
+    return Annotated[str, StringConstraints(strip_whitespace=True, min_length=least, max_length=most, pattern=r"^[^\x00-\x08\x0b-\x1f\x7f]*$")]
+
+
+class NewIncident(BaseModel):
+    title: _text(4, 120)
+    description: _text(4, 2000)
+    env: Literal["prod", "dev"] | None = None
+    category: Literal["Software", "Database", "Hardware", "Network"] = "Software"
+    impact: Literal[1, 2, 3] = 2
+    urgency: Literal[1, 2, 3] = 2
+
+
+class Resolution(BaseModel):
+    cause: _text(4, 1000)
+    fix: _text(4, 1000)
+
+
 class Question(BaseModel):
     text: str = Field(min_length=2, max_length=500)
 
@@ -235,6 +254,28 @@ def act(body: ActionRequest, user: str = Depends(session)):
     return result
 
 
+def acknowledge(incident_id: int, user: str = Depends(session)):
+    if not watcher.store.acknowledge(incident_id, user):
+        raise HTTPException(409, "This alert is over or was already acknowledged.")
+    watcher.refresh()
+    return {"ok": True}
+
+
+def create_incident(body: NewIncident, user: str = Depends(session)):
+    d = Diagnosis(kind="manual", env=body.env, title=body.title, summary=body.description, evidence=[], confidence="low", action=None, replicas=None,
+                  next_step="Find the cause, solve it, then resolve this incident.")
+    number = watcher.store.create(d, body.model_dump(include={"category", "impact", "urgency"}), user)
+    watcher.refresh()
+    return {"id": number}
+
+
+def resolve(incident_id: int, body: Resolution, user: str = Depends(session)):
+    if not watcher.store.resolve(incident_id, body.cause, body.fix, user):
+        raise HTTPException(409, "Only an open incident that a person created can be resolved by hand. The others close when monitoring confirms recovery.")
+    watcher.refresh()
+    return {"ok": True}
+
+
 def job(_: str = Depends(session)):
     return runner(op="state").get("job") or {}
 
@@ -265,6 +306,9 @@ app.get("/api/status")(status)
 app.get("/api/job")(job)
 app.get("/api/incidents/{incident_id}/report.pdf")(report_pdf)
 app.post("/api/actions")(act)
+app.post("/api/incidents")(create_incident)
+app.post("/api/incidents/{incident_id}/acknowledge")(acknowledge)
+app.post("/api/incidents/{incident_id}/resolve")(resolve)
 app.post("/api/refresh")(refresh)
 app.post("/api/ask")(ask)
 app.router.routes.append(static)

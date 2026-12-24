@@ -63,6 +63,10 @@ application can reach the agent, the model or a ticket.
 | `INC` | The incident: service is interrupted | Monitoring confirms recovery |
 | `PRB` | The problem: the root cause. Repeated incidents of one kind share it | A person finishes the actions in the report |
 
+Operators can acknowledge an alert, which stops its pop-up and records who saw it and when. They can also create an incident for a
+problem that monitoring did not find, and resolve it with its cause and fix. An incident that monitoring opened closes only when
+monitoring confirms recovery. Incidents created by a person never appear in the public demo, because people can type anything.
+
 Priority comes from impact and urgency, as in ITIL. Without ServiceNow these numbers are the agent's own.
 
 With [ServiceNow](servicenow.md), the [link](../sre_agent/servicenow.py) runs beside the watch loop and saves each step, so a lost

@@ -55,6 +55,9 @@ def _cause(d: dict, f: dict, evidence=(), public=False) -> tuple[str, str, list[
     """(root cause, confidence, what is still unknown)"""
     app = f.get(d["env"] or "prod") or {}
     boot, kind = f.get("server_minutes_up"), d["kind"]
+    if kind == "manual":
+        cause = f["manual"].get("cause")
+        return (cause, "stated by a person", []) if cause else ("Not known yet.", "low", ["The root cause."])
     seen = {e["code"]: e for e in evidence}
     who = lambda code: "A person" if public else f"User '{seen[code]['user']}'"  # noqa: E731
     if kind == "database_down" and "manual_db" in seen:
@@ -118,7 +121,9 @@ def _metrics(incident, evidence) -> dict:
     opened, resolved = incident["opened"], incident["resolved"]
     began = max((t for t in causes if t <= opened), default=None)
     started = next((e["time"] for e in incident["events"] if e["kind"] == "started"), None)
+    seen = next((e["time"] for e in incident["events"] if e["kind"] == "acknowledged"), None)
     return {"began": began, "detect": opened - began if began else None, "respond": started - opened if started else None,
+            "acknowledge": seen - opened if seen else None,
             "restore": resolved - (began or opened) if resolved else None}
 
 
@@ -156,6 +161,9 @@ def build(incident: dict, *, public=False) -> dict:
         fix = "A workaround ran. Monitoring has not confirmed recovery yet." if finished[-1]["kind"] == "done" else "The workaround failed."
     else:
         fix = "It recovered without an action from this agent." if incident["resolved"] else "Nothing has been done yet."
+    if rule["kind"] == "manual":
+        impact = "As rated by the person who reported it. Monitoring did not measure it."
+        fix = facts["manual"].get("fix") or "Not solved yet."
     if incident.get("old"):
         fix = "Not recorded. This incident is older than the timeline feature."
     events = [{"time": e["time"], "kind": e["kind"], "text": e["public"] if public else e["text"]} for e in incident["events"]]
@@ -165,7 +173,7 @@ def build(incident: dict, *, public=False) -> dict:
     if not public:                        # what the logs show belongs in the story
         events = sorted([{"time": e["time"], "kind": "evidence", "text": e["text"]} for e in found
                          if e["time"] and (e["time"] <= incident["opened"])] + events, key=lambda e: e["time"])
-    whys = [("Why was the service affected?", rule["summary"]), ("Why did that happen?", cause)]
+    whys = [("What was reported?" if rule["kind"] == "manual" else "Why was the service affected?", rule["summary"]), ("Why did that happen?", cause)]
     if rule["kind"] in GAP:
         whys.append(("Why could it happen?", GAP[rule["kind"]]))
     whys.append(("What is behind it?", "Not known yet: " + unknown[0] if unknown else "Nothing further."))
@@ -175,7 +183,7 @@ def build(incident: dict, *, public=False) -> dict:
         "what_happened": rule["summary"], "impact": impact, "cause": cause, "confidence": confidence, "unknown": unknown,
         "evidence": [] if public else evidence, "timeline": events, "fix": fix, "workaround": plan["title"], "whys": whys,
         "actions": [{"type": "Corrective", "text": "Find out: " + u[0].lower() + u[1:]} for u in unknown] + [{"type": "Preventive", "text": x} for x in prevent],
-        "data_loss": "Not checked automatically" if rule["kind"].startswith("database") else "None expected",
+        "data_loss": "Not checked automatically" if rule["kind"].startswith("database") or rule["kind"] == "manual" else "None expected",
         "metrics": _metrics(incident, [] if public else found), "tickets": tickets.describe(incident, phase),
         "ai": None if public or not ai else {"summary": ai["summary"], "evidence": ai["evidence"], "next_step": ai["next_step"]},
     }

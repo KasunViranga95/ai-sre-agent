@@ -43,7 +43,7 @@ Every incident ends with a report:
 | **Work around** | Suggests a workaround for each problem. An operator starts it with one button, and the agent checks that it helped |
 | **Investigate** | Collects evidence from the server, Kubernetes, the application log and the database log, such as who ran a manual stop |
 | **Report** | Writes a root cause analysis as PDF: summary, impact, times to detect and restore, timeline, "five whys", evidence, actions, sign-off |
-| **Ticket** | Gives each problem an alert, incident and problem number with a priority, and copies them to ServiceNow if connected |
+| **Ticket** | Gives each problem an alert, incident and problem number with a priority. Operators acknowledge alerts and create incidents. Tickets are copied to ServiceNow if connected |
 | **Start, stop, restart, scale** | Application and database, in a safe order: the database never stops under a running app |
 | **Update** | Releases app versions that already passed the dev environment, and updates two monitoring packages |
 | **Record** | Keeps every incident, action and refusal |
@@ -89,7 +89,7 @@ You need Docker.
 docker build -f deploy/Dockerfile --target test -t ai-sre-agent:test . && docker run --rm ai-sre-agent:test
 ```
 
-The 145 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
+The 159 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
 
 ## Try it on your computer
 

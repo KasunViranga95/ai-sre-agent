@@ -16,7 +16,8 @@ MODEL = os.environ.get("AGENT_MODEL", "claude-opus-5-6")
 DAILY_LIMIT = int(os.environ.get("AGENT_DAILY_LIMIT", "40"))
 
 Kind = Literal["healthy", "planned_stop", "starting", "cannot_tell", "database_down", "database_unclear", "app_stopped", "bad_release", "out_of_memory",
-               "app_unhealthy", "errors_or_slow", "disk_filling", "memory_low", "backup_missing", "other"]
+               "app_unhealthy", "errors_or_slow", "disk_filling", "memory_low", "backup_missing", "other",
+               "manual"]            # created by a person
 # update_app is missing on purpose: choosing a version to release is a person's job.
 Proposal = Literal["start_app", "stop_app", "restart_app", "scale_app", "start_database", "stop_database",
                    "start_all", "stop_all", "backup_now", "update_tools", "maintenance_on", "maintenance_off"]

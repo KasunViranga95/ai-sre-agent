@@ -5,7 +5,9 @@ The agent can copy each problem to ServiceNow. Free developer instances are avai
 | When | What happens in ServiceNow |
 |---|---|
 | A problem is confirmed | A problem record (PRB) and a linked incident (INC) with impact and urgency are created |
+| Someone acknowledges the alert or starts the workaround | The incident moves to In Progress |
 | Something happens | The timeline is added as work notes |
+| An operator creates an incident in the console | It is copied too, with the impact and urgency they chose |
 | Service is restored | The incident is resolved with a closing code and notes |
 | After that | The problem gets the root cause, fix and workaround, with the RCA report attached as PDF |
 

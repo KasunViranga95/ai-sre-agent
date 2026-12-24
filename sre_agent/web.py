@@ -89,6 +89,8 @@ def make_app(*, operator: bool, hosts: list[str], verify, secure_cookie: bool, d
             raise HTTPException(401, "Please sign in.")
         return user
 
+    app.state.limits = (logins, calls)
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
         if request.url.path.startswith("/api/"):

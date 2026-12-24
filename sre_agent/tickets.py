@@ -28,14 +28,17 @@ def rating(kind, env) -> tuple[int, int]:
 
 def describe(incident: dict, phase: str) -> dict:
     rule = incident["rule"]
-    impact, urgency = rating(rule["kind"], rule["env"])
+    manual = (incident.get("facts") or {}).get("manual")          # what a person chose
+    impact, urgency = (manual["impact"], manual["urgency"]) if manual else rating(rule["kind"], rule["env"])
     resolved = bool(incident["resolved"])
+    seen = any(e["kind"] == "acknowledged" for e in incident.get("events", []))
     return {
-        "alert": f"ALT{incident['id']:07d}", "incident": f"INC{incident['id']:07d}", "problem": f"PRB{incident.get('problem_id', incident['id']):07d}",
+        "alert": "" if manual else f"ALT{incident['id']:07d}", "alert_state": "Cleared" if resolved else "Acknowledged" if seen else "Active",
+        "incident": f"INC{incident['id']:07d}", "problem": f"PRB{incident.get('problem_id', incident['id']):07d}",
         "impact": WORD[impact], "urgency": WORD[urgency], "priority": PRIORITY[impact + urgency - 1],
-        "state": "Resolved" if resolved else "New" if phase == "open" else "In Progress",
+        "state": "Resolved" if resolved else "New" if phase == "open" and not seen else "In Progress",
         "problem_state": "Corrective actions open" if resolved else "Root cause analysis",
-        "category": CATEGORY.get(rule["kind"], "Software"),
+        "category": manual["category"] if manual else CATEGORY.get(rule["kind"], "Software"),
         "service": {"prod": "Mini ERP (production)", "dev": "Mini ERP (dev)"}.get(rule["env"], "Mini ERP platform"),
         "occurrences": incident.get("occurrences", 1),
     }

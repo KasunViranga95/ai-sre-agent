@@ -86,7 +86,7 @@ class ServiceNow:
         """Bring one incident up to date. save(state) is called after each step. Returns True when nothing is left to do."""
         t, r, rule = view["tickets"], view["report"], view["rule"]
         rank = {"High": "1", "Medium": "2", "Low": "3"}
-        if self.send_events and not state.get("event"):
+        if self.send_events and t["alert"] and not state.get("event"):
             self._event(view, int(t["priority"][0]) if t["priority"][0] in "1234" else 4)
             state["event"] = "sent"
             save(state)
@@ -98,7 +98,8 @@ class ServiceNow:
         if not state.get("incident"):
             state["incident"] = self._find_or_create("incident", f"sre-agent-{t['incident']}-{int(view['opened'])}", {
                 "short_description": rule["title"], "category": t["category"].lower(),
-                "description": f"{r['what_happened']}\n\nImpact: {r['impact']}\nService: {t['service']}\nAgent reference: {t['alert']} / {t['incident']}",
+                "description": f"{r['what_happened']}\n\nImpact: {r['impact']}\nService: {t['service']}\n"
+                               f"Agent reference: {t['alert'] or 'Reported by a person'} / {t['incident']}",
                 "impact": rank[t["impact"]], "urgency": rank[t["urgency"]], "problem_id": state["problem"]["sys_id"]})
             save(state)
         incident = f"/api/now/table/incident/{state['incident']['sys_id']}"
@@ -108,6 +109,10 @@ class ServiceNow:
             state["events"] = len(r["timeline"])
             save(state)
         if not view["resolved"]:
+            if t["state"] == "In Progress" and not state.get("in_progress"):
+                self._call("PATCH", incident, body={"state": "2"})
+                state["in_progress"] = True
+                save(state)
             return False
         if not state.get("closed"):
             answer = self._call("PATCH", incident, body={"state": "6", "close_code": self.close_code,
