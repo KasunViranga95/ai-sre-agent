@@ -9,6 +9,10 @@
 | The console is broken into | It holds no root access. The runner still enforces order, limits and the kill switch. An intruder could request listed actions, including a stop |
 | Someone attacks the public demo | Separate container: no outbound internet, no keys, no runner socket, read-only disk, memory and CPU limits |
 | The public demo leaks private details | The snapshot copies named fields only. Public reports leave out measurements and operator names. Evidence, alert names, versions, messages and disk use stay private |
+| Someone attacks the status dashboard | Separate Grafana with one dashboard and an administrator password that nobody keeps. Caddy passes on only that dashboard's address, and visitors cannot write queries or see them |
+| Someone attacks the public application | Dev only. Caddy refuses every change, and hides monitoring, user administration and first-time setup |
+| An update restarts the database by surprise | Automatic service restarts are switched off for updates. Oracle, Docker, Kubernetes and kernel packages are left out |
+| A changed or broken Kubernetes download | Checked against the checksum published with the release, then health-checked, with an automatic way back |
 | The ServiceNow login leaks | It is sent only to `https://NAME.service-now.com`, never follows a redirect, and is never shown. The link is one-way: ServiceNow cannot start an action |
 | Another website uses an operator's session | Strict same-site cookie, a required request header, and a check of the host name |
 | Password guessing | 10 tries per address in 5 minutes, slow password hashing, console on the VPN only |
@@ -34,8 +38,9 @@ Delete the file to allow actions again.
 - The runner is `root`, because it controls system services. It is kept small so that it can be read in one sitting.
 - Operators share the same rights, and there is no second factor. The VPN is the first barrier.
 - The console uses plain HTTP inside the encrypted VPN.
+- Kubernetes downloads and their checksums come from the same place, so a break-in at the publisher would not be noticed.
+- On the public application, strangers can lock a known account for a while with wrong passwords. Use a separate demo account.
 - The audit file is on the same server, so `root` on that server could change it.
-
 - The public viewer cannot reach the internet, but it can reach the server's own SSH port, which is already open to the
   internet. SSH should accept keys only.
 

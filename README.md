@@ -16,6 +16,8 @@ It runs against a live system: a Spring Boot ERP on Kubernetes (k3s) with an Ora
 | `demo` | `demo-readonly` |
 | `recruiter` | `recruiter-readonly` |
 
+A separate [status dashboard](https://grafana.207-11-162-46.sslip.io) in Grafana shows live measurements. It needs no account.
+
 The [ticket dashboard](https://sre.207-11-162-46.sslip.io/#tickets) lists alerts, incidents and problems, organised like an IT service desk.
 
 Then open **Simulator**: break a made-up system, start the suggested workaround, read the root cause report, and try to
@@ -27,11 +29,15 @@ When something breaks, the agent says so at once and suggests what to do:
 
 ![A problem with its suggested workaround](docs/img/problem.png)
 
+Operators choose an environment first. Actions that affect both are kept apart:
+
+![Controls with production selected](docs/img/controls.png)
+
 Every incident ends with a report:
 
 ![Incident report with root cause and timeline](docs/img/report.png)
 
-*Screenshots show a simulated crash.* See a [sample RCA report (PDF)](docs/sample-rca-report.pdf).
+*Screenshots show simulated data.* See a [sample RCA report (PDF)](docs/sample-rca-report.pdf).
 
 ## What it does
 
@@ -44,8 +50,9 @@ Every incident ends with a report:
 | **Investigate** | Collects evidence from the server, Kubernetes, the application log and the database log, such as who ran a manual stop |
 | **Report** | Writes a root cause analysis as PDF: summary, impact, times to detect and restore, timeline, "five whys", evidence, actions, sign-off |
 | **Ticket** | Gives each problem an alert, incident and problem number with a priority. Operators acknowledge alerts and create incidents. Tickets are copied to ServiceNow if connected |
-| **Start, stop, restart, scale** | Application and database, in a safe order: the database never stops under a running app |
-| **Update** | Releases app versions that already passed the dev environment, and updates two monitoring packages |
+| **Start, stop, restart, scale** | Application and database, in a safe order: the database never stops under a running app. The operator picks dev or production |
+| **Care for the database** | Checks health, refreshes statistics, backs up, proves that a backup restores, cleans old logs, and prepares an upgrade |
+| **Patch and upgrade** | Installs Ubuntu updates after a backup, upgrades Kubernetes and puts the old version back if that fails, and releases app versions that passed dev |
 | **Record** | Keeps every incident, action and refusal |
 
 ## How it stays safe
@@ -104,6 +111,8 @@ Open <http://localhost:8096>. To install it on a server, see [Operations](docs/o
 ## Limits
 
 - Built for one server and one application. Names and ports are settings, but the rules assume this layout.
+- Kubernetes upgrades and the way back are tested only in simulation, because the server already runs the newest version.
+- It does not install new Oracle releases or restart the server. A person does, following the [guide](docs/operations.md#patching).
 - It never repairs anything by itself. That is deliberate: there is one database and no standby.
 - It takes only error codes and known messages from logs. A report therefore states its confidence and lists what a person still has to find out.
 - The ServiceNow link is tested against a stand-in that follows ServiceNow's documented API, not yet against a live instance.

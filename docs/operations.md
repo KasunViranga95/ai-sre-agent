@@ -1,6 +1,6 @@
 # Operations
 
-![The operator console](img/console.png)
+![The operator console](img/controls.png)
 
 *Console shown with test data.*
 
@@ -28,6 +28,25 @@ Open `http://CONSOLE_ADDRESS:8095` on the VPN. The name is `admin`. Read the fir
 ```bash
 sudo cat /etc/sre-agent/admin-password.txt
 ```
+
+## Add public links (optional)
+
+**Status dashboard.** This starts a second Grafana with one dashboard, [`public-dashboard.json`](../deploy/public-dashboard.json). It uses about 300 MB of memory:
+
+```bash
+sudo GRAFANA_HOST=status.example.com deploy/public-grafana.sh
+```
+
+If you use a firewall, let Caddy's network reach it:
+
+```bash
+sudo ufw allow from 172.30.96.0/24 to 172.30.96.1 port 3001 proto tcp
+```
+
+**Application.** Publish only dev, and only if it holds sample data: everyone with the demo account can read it. Create that account with the
+fewest rights, and set its final password over the VPN, because the public link refuses password changes.
+
+For both, copy the blocks from [`deploy/Caddyfile.example`](../deploy/Caddyfile.example), check the file with `caddy validate`, then reload Caddy.
 
 ## Connect Claude (optional)
 
@@ -83,6 +102,10 @@ In `/etc/sre-agent/runner.env`:
 | `NS_PROD`, `NS_DEV` | `tasks`, `tasks-dev` | Namespaces |
 | `DB_UNIT`, `DB_PORT` | `oracle-free.service`, `1539` | Database service and port |
 | `BACKUP_UNIT` | `erp-backup` | Backup service and timer |
+| `BACKUP_TOOL` | `/usr/local/sbin/erp-backup` | Command that tests a backup with `test prod` or `test dev` |
+| `ORACLE_HOME`, `ORACLE_SID` | `/opt/oracle/product/26ai/dbhomeFree`, `FREE` | Oracle installation |
+| `DB_SCHEMA` | `TASKS_OWNER` | Owner of the application's tables |
+| `PDB_PROD`, `PDB_DEV` | `FREEPDB1`, `DEVPDB` | Databases |
 
 ## Look for problems
 
@@ -92,8 +115,16 @@ In `/etc/sre-agent/runner.env`:
 | What did it do? | `sudo tail /var/lib/sre-runner/audit.jsonl` |
 | Is the console working? | `sudo docker logs --tail 50 sre-console` |
 | Is the public site working? | `sudo docker logs --tail 50 sre-viewer` |
+| Is the status dashboard working? | `sudo docker logs --tail 50 grafana-public` |
+| What was saved before a Kubernetes upgrade? | `sudo ls -l /var/lib/sre-runner/kubernetes-before-upgrade` |
 
 ## Remove
+
+If you added the status dashboard, remove it first:
+
+```bash
+sudo docker rm -f grafana-public && sudo docker volume rm grafana-public
+```
 
 ```bash
 sudo docker compose --env-file /etc/sre-agent/compose.env -f /opt/sre-runner/compose.yml down

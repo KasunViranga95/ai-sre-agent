@@ -73,6 +73,41 @@ With [ServiceNow](servicenow.md), the [link](../sre_agent/servicenow.py) runs be
 connection continues where it stopped and creates no duplicates. A new alert goes to ServiceNow before the agent shows it, but
 waits at most 10 seconds. A ServiceNow failure never stops an alert or a repair.
 
+## Shared and separate
+
+Dev and production have their own application copies and their own database inside Oracle. They share one Oracle, one Kubernetes and one server.
+
+| Chosen environment only | Affects both |
+|---|---|
+| Start, stop, restart and scale the app; tune the database; test a backup; release (production) | Start, stop and restart Oracle; health check; backup; logs; Kubernetes; server updates |
+
+**Restart database** remembers how many copies ran, stops them, restarts Oracle and brings back the same number. If it fails,
+maintenance mode ends anyway, so the agent reports the outage instead of hiding it.
+
+**Upgrade Kubernetes** goes to the newest stable k3s, at most one minor version up:
+
+```mermaid
+flowchart LR
+  A[Download] --> B{Checksum right?}
+  B -->|no| X[Stop, nothing changed]
+  B -->|yes| C[Save program and data] --> D[Install and restart k3s]
+  D --> E{Server and app ready?}
+  E -->|yes| F[Done]
+  E -->|no| G[Put back the saved version]
+```
+
+Containers keep running while k3s itself restarts.
+
+## Public links
+
+| Site | What visitors reach |
+|---|---|
+| Agent demo | The read-only viewer |
+| Status dashboard | One dashboard in a second Grafana. The operators' Grafana is not connected to it |
+| Application (optional) | The dev environment. Caddy refuses every request that would change something |
+
+Everything else is on the VPN.
+
 ## Choices
 
 **Why rules and an LLM?** Rules are instant, free, testable and right for known failures. The LLM helps with wording,

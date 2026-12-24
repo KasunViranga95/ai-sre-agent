@@ -12,3 +12,72 @@ sre.example.com {
 		header_up X-Real-IP {remote_host}
 	}
 }
+
+# Optional: the public status dashboard from public-grafana.sh. Replace TOKEN. Only this dashboard is reachable.
+status.example.com {
+	encode gzip
+	request_body {
+		max_size 16KB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Robots-Tag "noindex"
+		-Server
+	}
+	@home path /
+	redir @home /public-dashboards/TOKEN
+	@read {
+		method GET HEAD
+		path /public-dashboards/TOKEN /api/public/dashboards/TOKEN /api/public/dashboards/TOKEN/* /public/build/* /public/plugins/* /public/img/* /public/fonts/* /public/app/* /public/gazetteer/* /public/maps/*
+	}
+	@query {
+		method POST
+		path /api/public/dashboards/TOKEN/panels/*/query
+	}
+	handle @read {
+		reverse_proxy 172.30.96.1:3001 {
+			header_up -Authorization
+			header_up -Cookie
+		}
+	}
+	handle @query {
+		reverse_proxy 172.30.96.1:3001 {
+			header_up -Authorization
+			header_up -Cookie
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
+# Optional: a read-only view of the application's DEV environment. Changes, monitoring and user administration are refused here,
+# whatever rights the visitor's account has.
+app.example.com {
+	encode gzip
+	request_body {
+		max_size 16KB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Robots-Tag "noindex"
+		-Server
+	}
+	@private path /actuator* /api/v1/info /api/v1/system* /api/v1/users* /api/v1/history* /api/v1/auth/setup /api/v1/auth/password
+	@write {
+		not method GET HEAD
+		not path /api/v1/auth/login /api/v1/auth/logout
+	}
+	handle @private {
+		respond 404
+	}
+	handle @write {
+		header Content-Type application/problem+json
+		respond `{"status":403,"title":"Read-only demo","detail":"This public demo is read-only."}` 403
+	}
+	handle {
+		reverse_proxy 10.0.0.1:30081 {
+			header_down Set-Cookie "^(.*)$" "$1; Secure"
+		}
+	}
+}
