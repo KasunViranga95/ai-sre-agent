@@ -22,6 +22,7 @@ SCENARIOS = {
     "database_down": ("The database stops unexpectedly", _facts(
         _down, _down, database_up=False, alerts=["OracleDown", "OracleListenerDown"],
         muted_alerts=["AppDown dev", "AppDown prod"]), S(database_up=False)),
+    "starting": ("The database was just started", _facts(database_up=False, database_starting=True), S()),
     "maintenance": ("Everything is stopped for maintenance", _facts(
         _off, _off, database_up=False, maintenance=True, alerts=["OracleDown"], muted_alerts=["AppDown prod"]),
         S(database_up=False, maintenance=True, replicas={"prod": 0, "dev": 0})),

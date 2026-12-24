@@ -74,3 +74,14 @@ def test_failure_is_reported(r, monkeypatch):
 
 def test_unknown_requests(r):
     assert not r.handle({"op": "shell", "cmd": "id"})["ok"]
+
+
+@pytest.mark.parametrize("unit,port,age,expected", [
+    ("activating", False, 0, True), ("active", True, 60, True), ("active", True, 3600, False),
+    ("active", False, 60, False), ("inactive", False, 60, False), ("failed", False, 60, False)])
+def test_starting_ends_by_itself(r, monkeypatch, unit, port, age, expected):
+    monkeypatch.setattr(r, "unit_state", lambda _: unit)
+    monkeypatch.setattr(r, "database_up", lambda: port)
+    monkeypatch.setattr(r.time, "monotonic", lambda: 10_000)
+    monkeypatch.setattr(r, "run", lambda *a, **k: f"{(10_000 - age) * 1_000_000}\n")
+    assert r.database_starting() is expected

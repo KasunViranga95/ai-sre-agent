@@ -15,7 +15,7 @@ log = logging.getLogger("sre-agent")
 MODEL = os.environ.get("AGENT_MODEL", "claude-opus-5-6")
 DAILY_LIMIT = int(os.environ.get("AGENT_DAILY_LIMIT", "40"))
 
-Kind = Literal["healthy", "planned_stop", "cannot_tell", "database_down", "app_stopped", "bad_release", "out_of_memory",
+Kind = Literal["healthy", "planned_stop", "starting", "cannot_tell", "database_down", "app_stopped", "bad_release", "out_of_memory",
                "app_unhealthy", "errors_or_slow", "disk_filling", "memory_low", "backup_missing", "other"]
 # update_app is missing on purpose: choosing a version to release is a person's job.
 Proposal = Literal["start_app", "stop_app", "restart_app", "scale_app", "start_database", "stop_database",
@@ -47,6 +47,9 @@ def _d(kind, title, summary, evidence=(), action=None, env=None, next_step="", c
 
 def by_rules(f: Facts) -> list[Diagnosis]:
     """Root cause first: when the database is down, the app's symptoms are evidence, not separate incidents."""
+    if f.monitoring_ok and f.database_starting:
+        return [_d("starting", "The database is starting", "It was started a few minutes ago. Monitoring has not caught up yet.",
+                   next_step="Wait. This can take up to 7 minutes. If it is still down then, the agent reports it.")]
     if not f.monitoring_ok or f.database_up is None:
         return [_d("cannot_tell", "Monitoring is not answering", "The state of the system is unknown, so nothing is proposed.",
                    next_step="Check that Prometheus and Alertmanager are running.", confidence="low")]

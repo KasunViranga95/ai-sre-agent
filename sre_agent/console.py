@@ -47,6 +47,7 @@ def public_view(view: dict) -> dict:
     return {
         "time": view["time"],
         "status": {"monitoring_ok": f["monitoring_ok"], "maintenance": f["maintenance"], "database_up": f["database_up"],
+                   "database_starting": f["database_starting"],
                    "cpu_percent": tidy(f["cpu_percent"]), "memory_percent": tidy(f["memory_percent"]), "ai_enabled": view["ai_enabled"],
                    **{e: {k: f[e][k] for k in ("healthy", "wanted", "ready")} for e in policy.ENVS}},
         "found": [{k: d[k] for k in fixed} for d in view["found"]],
@@ -67,7 +68,7 @@ class Watcher:
         with self.lock:
             r = runner(op="state")
             state = r.get("state") or {}
-            self.facts = collect(maintenance=bool(state.get("maintenance")))
+            self.facts = collect(bool(state.get("maintenance")), bool(r.get("database_starting")))
             found = by_rules(self.facts)
             opened = self.store.update(found)
             activity = [{"time": a["time"], "event": a["event"], "ok": a.get("ok"), "by": a.get("by"), "message": a.get("message"),

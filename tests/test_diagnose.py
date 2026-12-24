@@ -16,6 +16,7 @@ def scene(name):
 
 @pytest.mark.parametrize("name,kind,action", [
     ("healthy", "healthy", None), ("database_down", "database_down", "start_database"), ("maintenance", "planned_stop", None),
+    ("starting", "starting", None),
     ("bad_release", "bad_release", None), ("out_of_memory", "out_of_memory", None), ("unhealthy", "app_unhealthy", "restart_app"),
     ("low_memory", "memory_low", None), ("blind", "cannot_tell", None)])
 def test_rules(name, kind, action):
@@ -91,3 +92,23 @@ def test_incident_opens_once_and_closes(tmp_path):
     assert s.latest()[-1]["resolved"] is None
     s.update(good)
     assert s.latest()[-1]["resolved"]
+
+
+def test_starting_opens_nothing_and_closes_nothing(tmp_path):
+    s = Store(tmp_path / "a.db")
+    starting, down = by_rules(scene("starting")), by_rules(scene("database_down"))
+    for _ in range(4):
+        assert s.update(starting) == []
+    s.update(down)
+    assert len(s.update(down)) == 1
+    for _ in range(4):
+        s.update(starting)
+    assert s.latest()[0]["resolved"] is None
+
+
+@pytest.mark.parametrize("metric,starting,expected", [(0, True, True), (0, False, False), (1, True, False), (None, True, True)])
+def test_monitoring_wins_as_soon_as_it_sees_the_database(monkeypatch, metric, starting, expected):
+    from sre_agent import facts
+    monkeypatch.setattr(facts, "_get", lambda url: [])
+    monkeypatch.setattr(facts, "_value", lambda q: metric if q == "oracledb_up" else None)
+    assert facts.collect(False, starting).database_starting is expected

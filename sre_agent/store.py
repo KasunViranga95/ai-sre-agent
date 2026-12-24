@@ -7,7 +7,7 @@ import time
 
 from .diagnose import Diagnosis
 
-QUIET = ("healthy", "planned_stop")
+QUIET = ("healthy", "planned_stop", "starting")
 CONFIRM_ROUNDS = 2      # ignore a single failed check
 
 
@@ -25,7 +25,7 @@ class Store:
         """Open and close incidents. Returns the ones opened now."""
         now = now or time.time()
         current = {f"{d.kind}:{d.env or ''}": d for d in found if d.kind not in QUIET}
-        blind = any(d.kind == "cannot_tell" for d in found)
+        blind = any(d.kind in ("cannot_tell", "starting") for d in found)
         opened = []
         with self.lock, self.db:
             active = {r["key"]: r["id"] for r in self.db.execute("select id,key from incidents where resolved is null")}
@@ -37,7 +37,7 @@ class Store:
                     cur = self.db.execute("insert into incidents(key,opened,rule) values(?,?,?)", (key, now, d.model_dump_json()))
                     opened.append((cur.lastrowid, d))
             for key, i in active.items():
-                if key in current or blind:         # with no data, an incident is not over
+                if key in current or blind:         # without a clear answer, an incident is not over
                     continue
                 self.gone[i] = self.gone.get(i, 0) + 1
                 if self.gone[i] >= CONFIRM_ROUNDS:

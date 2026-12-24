@@ -65,7 +65,7 @@ const pages = {
     return [
       s.maintenance && el("div", { className: "card" }, el("h3", { textContent: "Maintenance is on" }), p("The system was stopped on purpose, so the agent watches but proposes nothing.")),
       el("div", { className: "grid" }, appTile("prod", s), appTile("dev", s),
-        tile("Database", s.database_up === null ? "warn" : s.database_up ? "good" : s.maintenance ? "" : "bad", s.database_up === null ? "Unknown" : s.database_up ? "Working" : s.maintenance ? "Stopped" : "Down"),
+        s.database_starting ? tile("Database", "warn", "Starting") : tile("Database", s.database_up === null ? "warn" : s.database_up ? "good" : s.maintenance ? "" : "bad", s.database_up === null ? "Unknown" : s.database_up ? "Working" : s.maintenance ? "Stopped" : "Down"),
         tile("Server", s.monitoring_ok ? "good" : "warn", s.monitoring_ok ? "Working" : "Unknown", s.monitoring_ok ? `CPU ${Math.round(s.cpu_percent ?? 0)}%, memory ${Math.round(s.memory_percent ?? 0)}%` : "Monitoring is not answering")),
       el("h2", { textContent: "What the agent sees" }), view.found.map((d) => diagnosis(d, proposal(d))),
       p((view.ai_enabled ?? s.ai_enabled) ? "New incidents are explained by Claude as well as by fixed rules." : "Running on fixed rules. Claude is not connected yet.", "quiet")];

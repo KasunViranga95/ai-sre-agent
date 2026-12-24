@@ -33,6 +33,7 @@ AGENT_USER = os.environ.get("AGENT_USER", "sre-agent")
 DEPLOYMENT = os.environ.get("APP_DEPLOYMENT", "tasks-app")
 NAMESPACE = {"prod": os.environ.get("NS_PROD", "tasks"), "dev": os.environ.get("NS_DEV", "tasks-dev")}
 DB_UNIT = os.environ.get("DB_UNIT", "oracle-free.service")
+STARTING_SECONDS = 420
 DB_PORT = int(os.environ.get("DB_PORT", "1539"))
 BACKUP = os.environ.get("BACKUP_UNIT", "erp-backup")
 TOOL_PACKAGES = ("grafana", "ntfy")
@@ -69,6 +70,17 @@ def database_up():
         return True
     except OSError:
         return False
+
+
+def database_starting():
+    """True while it starts, and for a few minutes after: the monitoring tool retries a lost database only every 5 minutes."""
+    state = unit_state(DB_UNIT)
+    if state == "activating":
+        return True
+    if state != "active" or not database_up():
+        return False
+    since = run("systemctl", "show", DB_UNIT, "-p", "ActiveEnterTimestampMonotonic", "--value").strip()
+    return since.isdigit() and time.monotonic() - int(since) / 1e6 < STARTING_SECONDS
 
 
 def replicas(env):
@@ -263,7 +275,7 @@ def handle(msg):
     if op == "state":
         s = measure()
         return {"ok": True, "state": vars(s), "job": dict(_job), "history": audit_rows()[-40:],
-                "backup_timer": unit_state(BACKUP + ".timer") == "active"}
+                "backup_timer": unit_state(BACKUP + ".timer") == "active", "database_starting": database_starting()}
     return {"ok": False, "message": "Unknown request."}
 
 

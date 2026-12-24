@@ -34,6 +34,7 @@ class Facts(BaseModel):
     monitoring_ok: bool = True
     maintenance: bool = False
     database_up: bool | None = None
+    database_starting: bool = False      # the runner sees it start, but monitoring does not see it yet
     prod: AppFacts = AppFacts()
     dev: AppFacts = AppFacts()
     cpu_percent: float | None = None
@@ -80,7 +81,7 @@ def _app(env, now):
     )
 
 
-def collect(maintenance=False) -> Facts:
+def collect(maintenance=False, database_starting=False) -> Facts:
     now = time.time()
     try:
         alerts = _get(f"{ALERTMANAGER}/api/v2/alerts")
@@ -91,7 +92,7 @@ def collect(maintenance=False) -> Facts:
         backup = _value('erp_backup_last_success_timestamp_seconds{environment="prod"}')
         return Facts(
             time=now, maintenance=maintenance,
-            database_up=None if db is None else db == 1,
+            database_up=None if db is None else db == 1, database_starting=database_starting and db != 1,
             prod=_app("prod", now), dev=_app("dev", now),
             cpu_percent=_value('100*(1-avg(rate(node_cpu_seconds_total{mode="idle"}[5m])))'),
             memory_percent=_value("100*(1-node_memory_MemAvailable_bytes/node_memory_MemTotal_bytes)"),

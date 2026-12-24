@@ -27,7 +27,7 @@ def console(tmp_path, monkeypatch):
         sent.append(msg)
         return {"ok": True, "state": {}, "job": {}, "history": []}
     monkeypatch.setattr(c, "runner", fake)
-    monkeypatch.setattr(c, "collect", lambda maintenance: __import__("sre_agent.sandbox", fromlist=["x"]).SCENARIOS["database_down"][1])
+    monkeypatch.setattr(c, "collect", lambda *_: __import__("sre_agent.sandbox", fromlist=["x"]).SCENARIOS["database_down"][1])
     with TestClient(c.app, base_url="http://localhost") as client:
         client.sent = sent
         yield client

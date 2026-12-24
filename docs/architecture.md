@@ -16,6 +16,8 @@ treated as something that could be tricked. The runner is small, takes a name fr
 1. Every 30 seconds the console runs fixed queries and builds one `Facts` object. Missing data is `null`, never "healthy".
 2. [Rules](../sre_agent/diagnose.py) find the root cause. When the database is down, app failures become evidence instead of separate incidents.
 3. A problem seen twice in a row opens an incident. One failed check does not.
+   While the database is starting, incidents neither open nor close: its monitoring tool can take 5 minutes to reconnect,
+   so the runner checks the service and port directly. After 7 minutes, monitoring is believed again.
 4. Claude receives the facts and the rules' result, and returns a diagnosis in a fixed format with at most one proposed repair.
 5. An operator approves the proposal or picks another action.
 6. The runner measures the real state, applies the [policy](../sre_agent/policy.py), runs the steps and waits until they have worked.
