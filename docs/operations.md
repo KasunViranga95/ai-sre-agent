@@ -31,7 +31,8 @@ sudo cat /etc/sre-agent/admin-password.txt
 
 ## Add public links (optional)
 
-**Status dashboard.** This starts a second Grafana with one dashboard, [`public-dashboard.json`](../deploy/public-dashboard.json). It uses about 300 MB of memory:
+**Grafana.** This starts a second Grafana with read-only copies of your dashboards, and uses 300 to 500 MB of memory. It expects `golden-signals.json`
+and `k8s-pods.json` in `/var/lib/grafana/dashboards` (setting `DASHBOARDS`). Run it again after you change them:
 
 ```bash
 sudo GRAFANA_HOST=status.example.com deploy/public-grafana.sh
@@ -115,12 +116,12 @@ In `/etc/sre-agent/runner.env`:
 | What did it do? | `sudo tail /var/lib/sre-runner/audit.jsonl` |
 | Is the console working? | `sudo docker logs --tail 50 sre-console` |
 | Is the public site working? | `sudo docker logs --tail 50 sre-viewer` |
-| Is the status dashboard working? | `sudo docker logs --tail 50 grafana-public` |
+| Is the public Grafana working? | `sudo docker logs --tail 50 grafana-public` |
 | What was saved before a Kubernetes upgrade? | `sudo ls -l /var/lib/sre-runner/kubernetes-before-upgrade` |
 
 ## Remove
 
-If you added the status dashboard, remove it first:
+If you added the public Grafana, remove it first:
 
 ```bash
 sudo docker rm -f grafana-public && sudo docker volume rm grafana-public

@@ -10,6 +10,7 @@ FROM base AS test
 RUN pip install --no-cache-dir --disable-pip-version-check pytest httpx ruff pypdf
 COPY ruff.toml .
 COPY runner runner
+COPY deploy/public_dashboards.py deploy/
 COPY tests tests
 CMD ["sh", "-c", "ruff check . && python -m pytest -q -p no:cacheprovider tests"]
 

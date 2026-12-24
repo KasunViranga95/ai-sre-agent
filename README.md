@@ -16,7 +16,15 @@ It runs against a live system: a Spring Boot ERP on Kubernetes (k3s) with an Ora
 | `demo` | `demo-readonly` |
 | `recruiter` | `recruiter-readonly` |
 
-A separate [status dashboard](https://grafana.207-11-162-46.sslip.io) in Grafana shows live measurements. It needs no account.
+You see the same pages as an operator, with the real controls locked.
+
+The [Grafana dashboards](https://grafana.207-11-162-46.sslip.io) show live measurements for production, dev and Kubernetes. They need no account.
+
+<details><summary>Screenshot of the production dashboard</summary>
+
+![Grafana dashboard for production](docs/img/grafana.png)
+
+</details>
 
 The [ticket dashboard](https://sre.207-11-162-46.sslip.io/#tickets) lists alerts, incidents and problems, organised like an IT service desk.
 
@@ -77,7 +85,7 @@ flowchart LR
 - **The gate does not trust the caller.** The privileged runner measures the real state itself, then applies the
   [policy](sre_agent/policy.py): limits, order, free memory, running backups and releases, and a kill switch.
 - **Every change needs a person.** Stops also need a typed confirmation.
-- **The public demo cannot act.** It is a separate container with no route to the internet, the console or the
+- **The public demo cannot act.** It shows the controls, but has no code that could run them. It is a separate container with no route to the internet, the console or the
   runner. It sees one file with selected fields.
 - **It works without the LLM.** If Claude is unavailable or gives an unusable answer, the rules' diagnosis stands.
 
@@ -96,7 +104,7 @@ You need Docker.
 docker build -f deploy/Dockerfile --target test -t ai-sre-agent:test . && docker run --rm ai-sre-agent:test
 ```
 
-The 179 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
+The 184 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
 
 ## Try it on your computer
 

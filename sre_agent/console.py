@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import socket
 import threading
 import time
@@ -60,8 +61,16 @@ def describe(incident: dict) -> dict:
         "report": report.build(incident), "public_report": report.build(incident, public=True)}
 
 
+def public_message(a: dict) -> str:
+    """Results in the agent's own words. A failure can quote a program, and versions tell an attacker what to try."""
+    if a["event"] == "finished" and not a["ok"]:
+        return ""
+    return re.sub(r"\bv?\d+\.\d+\.\d+\S*?(?=[,.;]?(\s|$))", "(version hidden)", a["message"] or "")
+
+
 def public_view(view: dict) -> dict:
-    """Copy only named fields. New data stays private until someone adds it here."""
+    """What read-only visitors see: the same pages as an operator. Copies only named fields, so new data stays private until someone adds it here."""
+    sn = view["servicenow"]
     f = view["facts"]
     tidy = lambda x: None if x is None else round(x)       # noqa: E731
     fixed = ("kind", "env", "title", "summary", "next_step", "action")
@@ -76,7 +85,9 @@ def public_view(view: dict) -> dict:
                        "rule": {k: i["rule"][k] for k in fixed}, "phase": i["phase"], "workaround": i["workaround"], "tickets": i["tickets"],
                        "report": i["public_report"]} for i in view["incidents"] if i["rule"]["kind"] != "manual"],     # people type anything
         "trends": view["trends"],
-        "activity": [{"time": a["time"], "event": a["event"], "title": a["title"], "ok": a["ok"]} for a in view["activity"]],
+        "activity": [{k: a[k] for k in ("time", "event", "title", "ok", "by", "seconds", "params")} | {"message": public_message(a)} for a in view["activity"]],
+        "verdicts": view["verdicts"],
+        "servicenow": {"enabled": sn["enabled"], "last_ok": sn["last_ok"], "error": "ServiceNow has a problem." if sn["error"] else ""},
     }
 
 

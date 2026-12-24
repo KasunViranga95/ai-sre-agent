@@ -91,9 +91,25 @@ def test_public_snapshot_holds_only_named_fields(console, tmp_path):
     text = (tmp_path / "public" / "snapshot.json").read_text()
     snap = json.loads(text)
     assert snap["found"][0]["kind"] == "database_down"
-    assert all(i["report"]["evidence"] == [] for i in snap["incidents"])
-    for private in ("OracleDown", "servicenow", "service-now", "alerts", "hours_since_backup", "disk_percent", "verdicts", "job", "message", "minutes_since_release"):
-        assert private not in text
+    assert "verdicts" in snap and any(i["report"]["evidence"] for i in snap["incidents"]) == bool(snap["incidents"])
+    for private in ("service-now", "alerts", "hours_since_backup", "disk_percent", "job", "minutes_since_release", "facts", "runner_ok"):
+        assert f'"{private}"' not in text and "service-now.com" not in text
+
+
+def test_public_results_hide_versions_and_program_output():
+    from sre_agent.console import public_message as m
+    ok = {"event": "finished", "ok": True}
+    assert m({**ok, "message": "Healthy. Oracle 23.26.4.0.0, 1.9 of 12 GB used."}) == "Healthy. Oracle (version hidden), 1.9 of 12 GB used."
+    assert m({**ok, "message": "Healthy. Kubernetes v1.37.4+k3s1. This is the newest."}) == "Healthy. Kubernetes (version hidden). This is the newest."
+    assert m({"event": "finished", "ok": False, "message": "apt: secret path"}) == ""
+    assert m({"event": "refused", "ok": None, "message": "Stop the app first."}) == "Stop the app first."
+
+
+def test_visitors_cannot_act_although_they_see_the_controls(viewer):
+    sign_in(viewer, "recruiter", "recruiter-readonly")
+    for path in ("actions", "incidents", "incidents/1/acknowledge", "incidents/1/resolve", "refresh", "ask"):
+        for method in ("post", "put", "delete", "patch"):
+            assert viewer.request(method, "/api/" + path, headers=H).status_code in (404, 405)
 
 
 def test_a_workaround_must_match_its_incident(console):

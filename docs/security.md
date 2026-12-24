@@ -8,8 +8,10 @@
 | Text in the data tries to instruct the model (prompt injection) | The agent reads metrics, alert names, and fixed patterns from logs. It never sees raw log lines or app data. Even a fooled model can only name a listed action |
 | The console is broken into | It holds no root access. The runner still enforces order, limits and the kill switch. An intruder could request listed actions, including a stop |
 | Someone attacks the public demo | Separate container: no outbound internet, no keys, no runner socket, read-only disk, memory and CPU limits |
-| The public demo leaks private details | The snapshot copies named fields only. Public reports leave out measurements and operator names. Evidence, alert names, versions, messages and disk use stay private |
-| Someone attacks the status dashboard | Separate Grafana with one dashboard and an administrator password that nobody keeps. Caddy passes on only that dashboard's address, and visitors cannot write queries or see them |
+| The public demo leaks private details | The snapshot copies named fields only. Names of people, versions, output of failed programs, incidents typed by people, and ServiceNow addresses stay private |
+| Someone uses the public demo to act | Visitors see the controls, but the public server has no routes for actions, no connection to the runner, and only reads one file |
+| Someone attacks the public Grafana | Separate Grafana with an administrator password that nobody keeps. Caddy passes on only shared dashboards, and visitors cannot write queries or see them. Limits on CPU and memory protect the application |
+| The public dashboards help an attacker | Unpatched vulnerabilities, database accounts, versions and security alerts are left out. A copy that still contains them is not published |
 | Someone attacks the public application | Dev only. Caddy refuses every change, and hides monitoring, user administration and first-time setup |
 | An update restarts the database by surprise | Automatic service restarts are switched off for updates. Oracle, Docker, Kubernetes and kernel packages are left out |
 | A changed or broken Kubernetes download | Checked against the checksum published with the release, then health-checked, with an automatic way back |

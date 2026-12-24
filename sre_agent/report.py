@@ -5,6 +5,8 @@ The report separates what was measured from what is only likely, and says what i
 """
 from __future__ import annotations
 
+import re
+
 from . import policy, tickets
 
 NAMES = {"prod": "Production", "dev": "Dev"}
@@ -139,7 +141,8 @@ def _measured(d: dict, f: dict) -> list[str]:
 
 
 def build(incident: dict, *, public=False) -> dict:
-    """incident: id, opened, resolved, rule, ai, facts, events. The public version leaves out internal details."""
+    """incident: id, opened, resolved, rule, ai, facts, events. The public version leaves out the names of people."""
+    hide = lambda text: re.sub(r"\b[Uu]ser '[^']*'", "A person", text) if public else text  # noqa: E731
     rule, ai, facts = incident["rule"], incident["ai"], incident["facts"] or {}
     found = incident.get("evidence") or []
     cause, confidence, unknown = _cause(rule, facts, found, public)
@@ -168,11 +171,11 @@ def build(incident: dict, *, public=False) -> dict:
         fix = "Not recorded. This incident is older than the timeline feature."
     events = [{"time": e["time"], "kind": e["kind"], "text": e["public"] if public else e["text"]} for e in incident["events"]]
     plan = workaround(ai if ai and ai["action"] else rule)
-    evidence = [{k: e[k] for k in ("time", "source", "text")} for e in found] + \
-        [{"time": None, "source": "Monitoring", "text": x} for x in _measured(rule, facts)]
-    if not public:                        # what the logs show belongs in the story
-        events = sorted([{"time": e["time"], "kind": "evidence", "text": e["text"]} for e in found
-                         if e["time"] and (e["time"] <= incident["opened"])] + events, key=lambda e: e["time"])
+    evidence = [{"time": e["time"], "source": e["source"], "text": hide(e["text"])} for e in found] + \
+        [{"time": None, "source": "Monitoring", "text": hide(x)} for x in _measured(rule, facts)]
+    # What the logs show belongs in the story.
+    events = sorted([{"time": e["time"], "kind": "evidence", "text": hide(e["text"])} for e in found
+                     if e["time"] and (e["time"] <= incident["opened"])] + events, key=lambda e: e["time"])
     whys = [("What was reported?" if rule["kind"] == "manual" else "Why was the service affected?", rule["summary"]), ("Why did that happen?", cause)]
     if rule["kind"] in GAP:
         whys.append(("Why could it happen?", GAP[rule["kind"]]))
@@ -181,9 +184,9 @@ def build(incident: dict, *, public=False) -> dict:
     return {
         "id": incident["id"], "title": rule["title"], "opened": incident["opened"], "resolved": incident["resolved"], "public": public,
         "what_happened": rule["summary"], "impact": impact, "cause": cause, "confidence": confidence, "unknown": unknown,
-        "evidence": [] if public else evidence, "timeline": events, "fix": fix, "workaround": plan["title"], "whys": whys,
+        "evidence": evidence, "timeline": events, "fix": fix, "workaround": plan["title"], "whys": whys,
         "actions": [{"type": "Corrective", "text": "Find out: " + u[0].lower() + u[1:]} for u in unknown] + [{"type": "Preventive", "text": x} for x in prevent],
         "data_loss": "Not checked automatically" if rule["kind"].startswith("database") or rule["kind"] == "manual" else "None expected",
-        "metrics": _metrics(incident, [] if public else found), "tickets": tickets.describe(incident, phase),
-        "ai": None if public or not ai else {"summary": ai["summary"], "evidence": ai["evidence"], "next_step": ai["next_step"]},
+        "metrics": _metrics(incident, found), "tickets": tickets.describe(incident, phase),
+        "ai": None if not ai else {"summary": hide(ai["summary"]), "evidence": [hide(e) for e in ai["evidence"]], "next_step": hide(ai["next_step"])},
     }

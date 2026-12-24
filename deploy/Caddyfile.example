@@ -13,7 +13,7 @@ sre.example.com {
 	}
 }
 
-# Optional: the public status dashboard from public-grafana.sh. Replace TOKEN. Only this dashboard is reachable.
+# Optional: the public dashboards from public-grafana.sh. Replace TOKEN. Only shared dashboards are reachable.
 status.example.com {
 	encode gzip
 	request_body {
@@ -28,11 +28,11 @@ status.example.com {
 	redir @home /public-dashboards/TOKEN
 	@read {
 		method GET HEAD
-		path /public-dashboards/TOKEN /api/public/dashboards/TOKEN /api/public/dashboards/TOKEN/* /public/build/* /public/plugins/* /public/img/* /public/fonts/* /public/app/* /public/gazetteer/* /public/maps/*
+		path /public-dashboards/* /api/public/dashboards/* /public/build/* /public/plugins/* /public/img/* /public/fonts/* /public/app/* /public/gazetteer/* /public/maps/*
 	}
 	@query {
 		method POST
-		path /api/public/dashboards/TOKEN/panels/*/query
+		path /api/public/dashboards/*/panels/*/query
 	}
 	handle @read {
 		reverse_proxy 172.30.96.1:3001 {

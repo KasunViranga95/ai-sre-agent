@@ -126,12 +126,15 @@ function startButton(i, close) {
   return b;
 }
 
+/** Read-only visitors see the same buttons as an operator, but cannot press them. The public server has no such routes either. */
+const locked = (text) => Object.assign(btn(text, null, "plain small"), { disabled: true, title: "Read-only account" });
 const manual = (i) => i.rule.kind === "manual";
 async function reload() { view = await api("status"); draw(); }
 
 /** For people who may act: acknowledge an alert, or resolve an incident that a person created. */
 function ticketButton(i, close) {
-  if (!me.operator || i.resolved) return null;
+  if (i.resolved) return null;
+  if (!me.operator) return i.tickets.alert_state === "Active" ? locked("Acknowledge") : null;
   if (manual(i)) return btn("Resolve", () => resolveForm(i), "small");
   if (i.tickets.alert_state !== "Active") return null;
   return btn("Acknowledge", async (e) => { e.target.disabled = true; try { await api(`incidents/${i.id}/acknowledge`, {}); close?.(); } catch (x) { alert(x.message); } await reload(); }, "plain small");
@@ -205,7 +208,7 @@ const pages = {
   Incidents() {
     const sn = view.servicenow;
     return [el("h1", { textContent: "Incidents" }), p("Each incident gets an alert, incident and problem number, and a root cause analysis as PDF.", "quiet"),
-      sn && el("div", { className: "card row" }, el("div", { className: "grow" }, el("h3", { textContent: "ServiceNow" }), p(sn.error || (sn.enabled ? `Tickets are copied to ${sn.instance.slice(8)}` : "Not connected. The numbers below are the agent's own."), "quiet small-text")), badge(sn.error ? "bad" : sn.enabled && sn.last_ok ? "good" : "", sn.error ? "Problem" : sn.enabled ? (sn.last_ok ? "Connected" : "Connecting") : "Off")), h2(`${openIncidents().length} open, ${view.incidents.length - openIncidents().length} resolved`),
+      sn && el("div", { className: "card row" }, el("div", { className: "grow" }, el("h3", { textContent: "ServiceNow" }), p(sn.error || (sn.enabled ? "Tickets are copied to " + (sn.instance?.slice(8) ?? "ServiceNow") : "Not connected. The numbers below are the agent's own."), "quiet small-text")), badge(sn.error ? "bad" : sn.enabled && sn.last_ok ? "good" : "", sn.error ? "Problem" : sn.enabled ? (sn.last_ok ? "Connected" : "Connecting") : "Off")), h2(`${openIncidents().length} open, ${view.incidents.length - openIncidents().length} resolved`),
       view.incidents.length ? view.incidents.map((i) => incidentCard(i)) : el("div", { className: "card" }, p("No incidents recorded yet."))];
   },
   Tickets() {
@@ -215,7 +218,7 @@ const pages = {
       el("thead", {}, el("tr", {}, head.map((x) => el("th", { textContent: x, scope: "col" })))), el("tbody", {}, rows.map((r) => el("tr", {}, r.map((c) => el("td", {}, ...[c].flat()))))))) : el("div", { className: "card" }, p("None yet."))];
     const link = (text, i) => btn(text, () => showReport(i.report, `/api/incidents/${i.id}/report.pdf`), "link");
     const problems = [...new Map(all.map((i) => [i.tickets.problem, i])).keys()].map((n) => all.filter((i) => i.tickets.problem === n));
-    return [el("div", { className: "row" }, el("h1", { className: "grow", textContent: "Tickets" }), me.operator && btn("Create incident", createForm)), p(sn?.enabled ? "The agent's tickets. They are also copied to ServiceNow." : "The agent's own tickets, organised like an IT service desk. This is not ServiceNow, which can be connected.", "quiet"),
+    return [el("div", { className: "row" }, el("h1", { className: "grow", textContent: "Tickets" }), me.operator ? btn("Create incident", createForm) : locked("Create incident")), p(sn?.enabled ? "The agent's tickets. They are also copied to ServiceNow." : "The agent's own tickets, organised like an IT service desk. This is not ServiceNow, which can be connected.", "quiet"),
       el("div", { className: "counts" }, count("Alerts to acknowledge", alerts.filter((i) => i.tickets.alert_state === "Active").length), count("Open incidents", openIncidents().length), count("Resolved incidents", all.length - openIncidents().length), count("Problem records", problems.length)),
       table("Incidents", ["Number", "Priority", "State", "Description", "Service", "Opened", "Time to restore", "Problem"], all.map((i) => [[link(i.tickets.incident, i), ...snLinks(i, "incident")], badge(tone(i.tickets.priority), i.tickets.priority), [badge(i.resolved ? "good" : i.tickets.state === "New" ? "bad" : "warn", i.tickets.state), manual(i) && ticketButton(i)].filter(Boolean), i.rule.title, i.tickets.service, when(i.opened), i.report.metrics.restore === null ? "Still open" : span(i.report.metrics.restore), i.tickets.problem])),
       table("Problems", ["Number", "Description", "Root cause", "Confidence", "State", "Incidents"], problems.map((g) => [[link(g[0].tickets.problem, g[0]), ...snLinks(g.find((i) => i.servicenow?.problem) ?? g[0], "problem")], g[0].rule.title, g[0].report.cause, g[0].report.confidence, g[0].tickets.problem_state, g.map((i) => i.tickets.incident).join(", ")])),
@@ -231,16 +234,16 @@ const pages = {
   Controls() {
     const row = (a, env) => {
       const v = view.verdicts[`${a.name}:${env}`] ?? { allowed: false, reason: "The runner is not answering." };
-      return el("div", { className: "card" }, el("div", {}, el("h3", { textContent: a.title + (env ? ` (${ENV[env]})` : "") }), p(v.allowed ? a.effect : v.reason, "quiet small-text")),
-        el("button", { textContent: a.name.startsWith("restart") ? "Restart…" : a.name.startsWith("upgrade") ? "Upgrade…" : a.outage ? "Stop…" : "Run…", className: "small " + (a.outage ? "danger" : ""), disabled: !v.allowed, onclick: () => confirmAction(a.name, env ? { env } : {}) }));
+      return el("div", { className: "card" }, el("div", {}, el("h3", { textContent: a.title + (env ? ` (${ENV[env]})` : "") }), p(v.allowed ? a.effect : v.reason, "quiet small-text"), v.allowed && !me.operator ? p("Available to operators now.", "yes small-text") : null),
+        el("button", { textContent: a.name.startsWith("restart") ? "Restart…" : a.name.startsWith("upgrade") ? "Upgrade…" : a.outage ? "Stop…" : "Run…", className: "small " + (a.outage ? "danger" : ""), disabled: !v.allowed || !me.operator, onclick: () => confirmAction(a.name, env ? { env } : {}) }));
     };
     const q = el("input", { id: "q", maxLength: 500, placeholder: "Why is production down?" }), out = el("div");
     const ask = async (e) => { e.preventDefault(); out.replaceChildren(p("Thinking…", "quiet")); try { const d = await api("ask", { text: q.value }); out.replaceChildren(el("div", { className: "card" }, el("h3", { textContent: d.title }), p(d.summary), d.evidence.length ? list(d.evidence) : "", p("Next step: " + d.next_step), d.action ? btn(`Start: ${titleOf(d.action)}`, () => confirmAction(d.action, d.params, true)) : "")); } catch (x) { out.replaceChildren(p(x.message, "no")); } };
     const cards = (names, env) => el("div", { className: "actions" }, rules.actions.filter((a) => names.includes(a.name)).map((a) => row(a, a.params.env ? env : "")));
     const pick = (env, note) => { const b = btn("", () => { target = env; draw(); }, "pick"); b.append(el("strong", { textContent: ENV[env] }), el("span", { textContent: note })); b.setAttribute("aria-pressed", target === env); return b; };
     const group = (title, names) => [h2(title), cards(names)];
-    return [el("h1", { textContent: "Controls" }), p("Everything here changes the real system. The safety gate checks each request.", "quiet"),
-      el("form", { onsubmit: ask }, el("label", { htmlFor: "q", textContent: "Ask the agent" }), el("div", { className: "row" }, el("div", { className: "grow" }, q), el("button", { textContent: "Ask" }))), out,
+    return [el("h1", { textContent: "Controls" }), p(me.operator ? "Everything here changes the real system. The safety gate checks each request." : "These are the real controls with their present state. Your account is read-only, so the buttons are locked. Use the Simulator to try them.", "quiet"),
+      me.operator && el("form", { onsubmit: ask }, el("label", { htmlFor: "q", textContent: "Ask the agent" }), el("div", { className: "row" }, el("div", { className: "grow" }, q), el("button", { textContent: "Ask" }))), out,
       h2("Choose an environment"), el("div", { className: "picks", role: "group", ariaLabel: "Environment" }, pick("dev", "For tests"), pick("prod", "Real users")),
       el("section", { className: "card env " + target }, el("h2", { textContent: ENV[target] }), p("These actions change only " + (target === "prod" ? "production." : "dev."), "quiet small-text"),
         cards(["start_app", "stop_app", "restart_app", ...(target === "prod" ? ["scale_app", "update_app"] : []), "tune_database", "test_backup"], target)),
@@ -318,11 +321,11 @@ function announce() {
 
 // Each page has its own link, such as #tickets.
 const slug = (name) => name.toLowerCase().replaceAll(" ", "-");
-const fromLink = () => Object.keys(pages).find((n) => slug(n) === location.hash.slice(1) && (n !== "Controls" || me.operator)) ?? "Overview";
+const fromLink = () => Object.keys(pages).find((n) => slug(n) === location.hash.slice(1)) ?? "Overview";
 function go(name) { tab = name; history.pushState(null, "", "#" + slug(name)); draw(); scrollTo(0, 0); }
 addEventListener("popstate", () => { if (view) { tab = fromLink(); draw(); } });
 function draw() {
-  const names = Object.keys(pages).filter((n) => n !== "Controls" || me.operator), n = openIncidents().length;
+  const names = Object.keys(pages), n = openIncidents().length;
   $("nav").replaceChildren(...names.map((x) => { const b = el("button", { type: "button", onclick: () => go(x) }, icon(x), x, x === "Incidents" && n ? el("span", { className: "count", textContent: n, ariaLabel: `${n} open` }) : null); if (x === tab) b.setAttribute("aria-current", "page"); return b; }));
   $("main").replaceChildren(...pages[tab]().flat(3).filter(Boolean));
   const age = Math.round(Date.now() / 1000 - view.time);
@@ -339,7 +342,7 @@ async function begin() {
   draw();
   clearInterval(timer);
   timer = setInterval(async () => {
-    try { view = await api("status"); if (["Overview", "Incidents", "Tickets", "Activity"].includes(tab)) draw(); else announce(); } catch { /* the next round tries again */ }
+    try { view = await api("status"); if (["Overview", "Incidents", "Tickets", "Activity"].includes(tab) || (tab === "Controls" && !me.operator)) draw(); else announce(); } catch { /* the next round tries again */ }
   }, me.operator ? 8000 : 20000);
 }
 $("logout").onclick = async () => { await api("logout", {}); location.reload(); };

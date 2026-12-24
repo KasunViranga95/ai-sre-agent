@@ -102,8 +102,8 @@ Containers keep running while k3s itself restarts.
 
 | Site | What visitors reach |
 |---|---|
-| Agent demo | The read-only viewer |
-| Status dashboard | One dashboard in a second Grafana. The operators' Grafana is not connected to it |
+| Agent demo | The read-only viewer: every page an operator has, with locked controls |
+| Grafana | Copies of the operators' dashboards in a second Grafana. [`public_dashboards.py`](../deploy/public_dashboards.py) makes them and leaves out panels about weak points. The operators' Grafana is not connected to it |
 | Application (optional) | The dev environment. Caddy refuses every request that would change something |
 
 Everything else is on the VPN.
