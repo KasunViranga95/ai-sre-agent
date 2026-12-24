@@ -178,3 +178,11 @@ def test_the_login_check_only_reads_and_explains(monkeypatch, choices, expected)
     link = servicenow.ServiceNow(ENV)
     answers(monkeypatch, link, choices)
     assert expected in link.check()[-1]
+
+
+def test_an_address_that_cannot_be_reached_is_explained():
+    class Down:
+        def open(self, *_, **__):
+            raise urllib.error.URLError("no such host")
+    with pytest.raises(servicenow.SyncError, match="Cannot reach https://dev12345"):
+        servicenow.ServiceNow(ENV, Down()).check()

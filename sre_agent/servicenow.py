@@ -60,6 +60,8 @@ class ServiceNow:
         except urllib.error.HTTPError as e:
             hint = {401: "sign-in refused", 403: "the user has no permission", 404: "not found, the instance may be asleep"}.get(e.code, "")
             raise SyncError(f"ServiceNow answered {e.code}" + (f": {hint}" if hint else "")) from None
+        except urllib.error.URLError:
+            raise SyncError(f"Cannot reach {self.instance}. Check that this is your own address and that the instance is awake") from None
         except (OSError, ValueError, AttributeError) as e:
             raise SyncError(f"ServiceNow did not give a usable answer ({type(e).__name__})") from None
 

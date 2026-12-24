@@ -4,7 +4,8 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Run this with sudo." >&2; exit 1; }
 CONFIG=/etc/sre-agent
 
-read -rp "ServiceNow address (for example https://dev12345.service-now.com): " instance
+echo "Open your ServiceNow in a browser and copy its address. It looks like https://NAME.service-now.com, where NAME is yours."
+read -rp "Your ServiceNow address: " instance
 instance="https://$(printf %s "$instance" | sed -E 's#^https?://##; s#/.*$##' | tr 'A-Z' 'a-z')"
 read -rp "User name: " user
 read -rsp "Password (not shown while you type): " password; echo
