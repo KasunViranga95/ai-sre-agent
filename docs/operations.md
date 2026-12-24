@@ -45,6 +45,25 @@ Reports use UTC. To change that, create `/etc/sre-agent/report.env` with a line 
 
 See [ServiceNow](servicenow.md).
 
+## Patching
+
+| What | How |
+|---|---|
+| Ubuntu | **Patch the server**. It makes a backup first. Only an updated program itself may restart, never Oracle or Kubernetes |
+| Grafana and ntfy | **Update monitoring tools** |
+| The application | **Release a version** |
+| Kernel, Docker, Kubernetes | By a person, in a planned outage. They need a restart of the server or its containers |
+| Oracle | By a person, see below |
+
+Oracle Database Free has no small patches. Each update is a complete new release that replaces the program files, and going back
+means restoring. The agent therefore has no button for it:
+
+1. Run **Check database health** and note the version. Compare it with the newest release on Oracle's download page.
+2. Read Oracle's installation guide for that release.
+3. Run **Back up now**, then **Test a backup** for production and dev.
+4. Make a snapshot of the whole server at the hosting provider, and try the update on a copy of it.
+5. Run **Stop everything**, install the release as the guide says, then run **Start everything** and **Check database health**.
+
 ## Allow releases (optional)
 
 **Release a version** starts a GitHub Actions workflow, which has its own checks. Set `RELEASE_REPO=owner/name` in

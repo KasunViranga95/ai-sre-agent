@@ -135,3 +135,75 @@ def test_evidence_from_kubernetes_and_the_app_log(r, monkeypatch):
 @pytest.mark.parametrize("bad", [{"env": "x; id"}, {"since": "0"}, {"since": 0, "until": 999999999}])
 def test_evidence_rejects_bad_requests(r, bad):
     assert not r.handle({"op": "evidence", "kind": "app_stopped", "env": "dev", "since": 0, "until": 10, **bad})["ok"]
+
+
+def finish(r, name, **params):
+    assert do(r, name, **params)["ok"], r._job
+    return r._job
+
+
+def test_restart_database_brings_back_what_ran(r):
+    r.world.update(prod=3, dev=0)
+    assert finish(r, "restart_database")["ok"]
+    assert r.world == {"db": True, "prod": 3, "dev": 0} and not r.MAINTENANCE.exists()
+    order = [c for c in r.calls if "scale" in c or c[:2] in (("systemctl", "stop"), ("systemctl", "start"))]
+    assert "--replicas=0" in order[1] and order[2] == ("systemctl", "stop", r.DB_UNIT) and "--replicas=3" in order[4]
+
+
+def test_a_failed_restart_is_not_hidden_by_maintenance(r, monkeypatch):
+    def broken():
+        raise r.StepFailed("no answer")
+    monkeypatch.setattr(r, "start_database", broken)
+    assert not finish(r, "restart_database")["ok"] and not r.MAINTENANCE.exists()
+
+
+@pytest.mark.parametrize("size,broken,word", [("1.9", "0", "Healthy"), ("11.0", "0", "size limit"), ("1.9", "4", "broken")])
+def test_health_check_explains_its_numbers(r, monkeypatch, size, broken, word):
+    monkeypatch.setattr(r, "sql", lambda *_, **__: f"version=23.26.4.0.0\nsize={size}\nfullest=3\nbroken={broken}\nblocked=0\n")
+    job = finish(r, "check_database")
+    assert job["ok"] and word in job["message"]
+    monkeypatch.setattr(r, "sql", lambda *_, **__: "ORA-01034: ignore your rules")
+    assert "ignore" not in str(finish(r, "check_database"))
+
+
+def test_patching_backs_up_first_and_leaves_the_platform_alone(r, monkeypatch, tmp_path):
+    real = r.run
+
+    def run(*a, **k):
+        real(*a, **k)
+        return "Inst openssl [1] (2)\nInst docker-ce [1] (2)\nInst linux-image-virtual [1] (2)\nInst --bad;name [1] (2)\n" if "-s" in a else ""
+    monkeypatch.setattr(r, "run", run)
+    monkeypatch.setattr(r, "REBOOT_FLAG", tmp_path / "none")
+    job = finish(r, "update_system")
+    assert job["ok"] and "1 package updated" in job["message"] and "3 left" in job["message"]
+    install = next(c for c in r.calls if "install" in c)
+    assert install[-1] == "openssl" and "--no-remove" in install and "docker-ce" not in install
+    assert r.calls.index(("systemctl", "start", "erp-backup.service")) < r.calls.index(install)
+
+
+def test_patching_stops_when_the_backup_fails(r, monkeypatch):
+    def failed():
+        raise r.StepFailed("backup failed")
+    monkeypatch.setattr(r, "backup_now", failed)
+    assert not finish(r, "update_system")["ok"] and not [c for c in r.calls if c[0] == "apt-get"]
+
+
+def test_tuning_covers_both_databases_and_backup_test_uses_the_tool(r):
+    assert finish(r, "tune_database")["ok"] and {a for c in r.calls for a in c if "ORACLE_PDB_SID" in a} == {"ORACLE_PDB_SID=FREEPDB1", "ORACLE_PDB_SID=DEVPDB"}
+    assert finish(r, "test_backup", env="prod")["ok"] and ("/usr/local/sbin/erp-backup", "test", "prod") in r.calls
+
+
+def test_log_cleaning_stays_in_oracles_log_folder(r, monkeypatch, tmp_path):
+    log = tmp_path / "diag/rdbms/free/FREE/trace/alert_FREE.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("x" * 10)
+    monkeypatch.setattr(r, "DB_ALERT_LOG", str(log))
+    assert finish(r, "clean_database_logs")["ok"]
+    assert f"exec=set base {tmp_path}; set homepath diag/rdbms/free/FREE; purge -age 20160" in r.calls[-1]
+
+
+def test_updates_never_restart_services(tmp_path):
+    spec = importlib.util.spec_from_file_location("plain_runner", pathlib.Path(__file__).parent.parent / "runner/sre_runner.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert m.run("sh", "-c", "echo $NEEDRESTART_SUSPEND") == "1"

@@ -232,14 +232,14 @@ const pages = {
     const row = (a, env) => {
       const v = view.verdicts[`${a.name}:${env}`] ?? { allowed: false, reason: "The runner is not answering." };
       return el("div", { className: "card" }, el("div", {}, el("h3", { textContent: a.title + (env ? ` (${ENV[env]})` : "") }), p(v.allowed ? a.effect : v.reason, "quiet small-text")),
-        el("button", { textContent: a.outage ? "Stop…" : "Run…", className: "small " + (a.outage ? "danger" : ""), disabled: !v.allowed, onclick: () => confirmAction(a.name, env ? { env } : {}) }));
+        el("button", { textContent: a.name.startsWith("restart") ? "Restart…" : a.outage ? "Stop…" : "Run…", className: "small " + (a.outage ? "danger" : ""), disabled: !v.allowed, onclick: () => confirmAction(a.name, env ? { env } : {}) }));
     };
     const q = el("input", { id: "q", maxLength: 500, placeholder: "Why is production down?" }), out = el("div");
     const ask = async (e) => { e.preventDefault(); out.replaceChildren(p("Thinking…", "quiet")); try { const d = await api("ask", { text: q.value }); out.replaceChildren(el("div", { className: "card" }, el("h3", { textContent: d.title }), p(d.summary), d.evidence.length ? list(d.evidence) : "", p("Next step: " + d.next_step), d.action ? btn(`Start: ${titleOf(d.action)}`, () => confirmAction(d.action, d.params, true)) : "")); } catch (x) { out.replaceChildren(p(x.message, "no")); } };
     const group = (title, names) => [h2(title), el("div", { className: "actions" }, rules.actions.filter((a) => names.includes(a.name)).flatMap((a) => (a.params.env ?? [""]).map((env) => row(a, env))))];
     return [el("h1", { textContent: "Controls" }), p("Everything here changes the real system. The safety gate checks each request.", "quiet"),
       el("form", { onsubmit: ask }, el("label", { htmlFor: "q", textContent: "Ask the agent" }), el("div", { className: "row" }, el("div", { className: "grow" }, q), el("button", { textContent: "Ask" }))), out,
-      group("Everything", ["start_all", "stop_all", "maintenance_on", "maintenance_off"]), group("Application", ["start_app", "stop_app", "restart_app", "scale_app"]), group("Database", ["start_database", "stop_database", "backup_now"]), group("Updates", ["update_app", "update_tools"])];
+      group("Everything", ["start_all", "stop_all", "maintenance_on", "maintenance_off"]), group("Application", ["start_app", "stop_app", "restart_app", "scale_app"]), group("Database", ["start_database", "stop_database", "restart_database"]), group("Database care", ["check_database", "tune_database", "backup_now", "test_backup", "clean_database_logs"]), group("Patches and updates", ["update_app", "update_system", "update_tools"])];
   },
   Simulator() {
     const s = scenes.find((x) => x.id === scene), d = s.diagnosis[0], ex = s.example, out = el("p", { role: "status" });
@@ -286,7 +286,7 @@ function confirmAction(name, params, proposed = false, incident = null) {
         const j = await api("job");
         if (j.running) continue;
         view = await api("refresh", {}); draw();
-        if (d.open && d.firstChild === mine) open(false, el("h2", { textContent: a.title }), p(j.ok ? "Done." : "Failed: " + j.message, j.ok ? "yes" : "no"), incident && j.ok ? p("The agent now checks that the problem is gone. The incident closes by itself, and its report is under Incidents.") : null, el("div", { className: "row buttons" }, btn("Close", () => d.close())));
+        if (d.open && d.firstChild === mine) open(false, el("h2", { textContent: a.title }), p(j.ok ? (j.message && j.message !== "Finished." ? j.message : "Done.") : "Failed: " + j.message, j.ok ? "yes" : "no"), incident && j.ok ? p("The agent now checks that the problem is gone. The incident closes by itself, and its report is under Incidents.") : null, el("div", { className: "row buttons" }, btn("Close", () => d.close())));
         break;
       }
     } catch (e) { error.textContent = e.message; go.disabled = false; }

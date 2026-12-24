@@ -66,7 +66,7 @@ flowchart LR
   P[Demo visitor] --> V
 ```
 
-- **No free-form commands.** The model can only name one of 13 actions. It never writes shell or SQL.
+- **No free-form commands.** The model can only name one of 19 actions. It never writes shell or SQL.
 - **The gate does not trust the caller.** The privileged runner measures the real state itself, then applies the
   [policy](sre_agent/policy.py): limits, order, free memory, running backups and releases, and a kill switch.
 - **Every change needs a person.** Stops also need a typed confirmation.
@@ -89,7 +89,7 @@ You need Docker.
 docker build -f deploy/Dockerfile --target test -t ai-sre-agent:test . && docker run --rm ai-sre-agent:test
 ```
 
-The 163 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
+The 173 tests cover the policy, workarounds, root cause reports, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
 
 ## Try it on your computer
 

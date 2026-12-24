@@ -37,6 +37,12 @@ ACTIONS = {a.name: a for a in (
     Action("start_all", "Start everything", "Database, then production, dev and the backup timer."),
     Action("stop_all", "Stop everything", "Backup timer, both app environments, then the database.", {}, True),
     Action("backup_now", "Back up now", "Exports the production and dev databases."),
+    Action("restart_database", "Restart database", "Stops the app, restarts Oracle, then brings back the same copies. Offline for a few minutes.", {}, True, 2),
+    Action("check_database", "Check database health", "Reads size, free space, broken objects and blocked sessions. Changes nothing."),
+    Action("tune_database", "Tune database", "Refreshes Oracle's statistics and recompiles broken objects. Data stays as it is.", {}, False, 2),
+    Action("test_backup", "Test a backup", "Restores the newest backup into a temporary area in dev, checks it, then removes that copy.", _ENV, False, 2),
+    Action("clean_database_logs", "Clean database logs", "Removes Oracle's diagnostic files older than 14 days. No data and no backups.", {}, False, 2),
+    Action("update_system", "Patch the server", "Backs up the databases, then installs Ubuntu updates. Leaves Oracle, Docker, Kubernetes and the kernel alone.", {}, False, 1),
     Action("update_app", "Release a version", "Releases a version that already passed dev.", {"version": VERSION}, False, 2),
     Action("update_tools", "Update monitoring tools", "Updates the Grafana and ntfy packages only.", {}, False, 2),
     Action("maintenance_on", "Maintenance on", "The agent stops proposing actions."),
@@ -110,7 +116,8 @@ def evaluate(name, params, s: State) -> Verdict:
     if len(s.recent) >= MAX_ACTIONS_PER_HOUR:
         return no(f"Limit reached: {MAX_ACTIONS_PER_HOUR} actions an hour in total.")
 
-    needs_db = ("start_app", "restart_app", "scale_app", "backup_now", "update_app")
+    needs_db = ("start_app", "restart_app", "scale_app", "backup_now", "update_app", "restart_database", "check_database",
+                "tune_database", "test_backup", "update_system")
     if name in needs_db and not s.database_up:
         return no("The database is down. Start it first.")
 

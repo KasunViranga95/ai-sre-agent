@@ -40,7 +40,17 @@ STARTING_SECONDS = 420
 DB_ALERT_LOG = os.environ.get("DB_ALERT_LOG", "/opt/oracle/diag/rdbms/free/FREE/trace/alert_FREE.log")
 DB_PORT = int(os.environ.get("DB_PORT", "1539"))
 BACKUP = os.environ.get("BACKUP_UNIT", "erp-backup")
+BACKUP_TOOL = os.environ.get("BACKUP_TOOL", "/usr/local/sbin/erp-backup")
+ORACLE_HOME = os.environ.get("ORACLE_HOME", "/opt/oracle/product/26ai/dbhomeFree")
+ORACLE_SID = os.environ.get("ORACLE_SID", "FREE")
+DB_SCHEMA = os.environ.get("DB_SCHEMA", "TASKS_OWNER")
+PDB = {"prod": os.environ.get("PDB_PROD", "FREEPDB1"), "dev": os.environ.get("PDB_DEV", "DEVPDB")}
+DB_LIMIT_GB = 12             # Oracle Free stops accepting data above this
+LOG_DAYS = 14
 TOOL_PACKAGES = ("grafana", "ntfy")
+PACKAGE = re.compile(r"[a-z0-9][a-z0-9+.:-]{0,100}")
+NOT_PATCHED = re.compile(r"docker|containerd|runc|k3s|oracle|linux-(image|modules)")     # updating these stops containers or needs a plan
+REBOOT_FLAG = pathlib.Path("/var/run/reboot-required")
 KUBECTL = ("/usr/local/bin/k3s", "kubectl")
 
 _lock = threading.Lock()
@@ -51,9 +61,11 @@ class StepFailed(Exception):
     pass
 
 
-def run(*argv, timeout=60, check=True):
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+def run(*argv, timeout=60, check=True, text=""):
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=text,
                        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "DEBIAN_FRONTEND": "noninteractive",
+                            "NEEDRESTART_SUSPEND": "1",      # an update must never restart Oracle or Kubernetes by itself
+
                             "KUBECONFIG": "/etc/rancher/k3s/k3s.yaml"})
     if check and p.returncode:
         raise StepFailed(f"{os.path.basename(argv[0])} failed: {(p.stderr or p.stdout).strip()[-300:]}")
@@ -203,6 +215,91 @@ def backup_now():
     run("systemctl", "start", BACKUP + ".service", timeout=1800)
 
 
+def restart_database():
+    """Brings back exactly what ran before. Maintenance is on meanwhile, so the agent does not report the planned outage."""
+    before, timer, quiet = {e: replicas(e) for e in policy.ENVS}, unit_state(BACKUP + ".timer") == "active", MAINTENANCE.exists()
+    maintenance_on()
+    try:
+        run("systemctl", "stop", BACKUP + ".timer")
+        for env in policy.ENVS:
+            if before[env]:
+                stop_app(env)
+        run("systemctl", "stop", DB_UNIT, timeout=320)
+        start_database()
+        for env in policy.ENVS:
+            if before[env]:
+                scale(env, before[env])
+                wait_ready(env)
+        if timer:
+            run("systemctl", "start", BACKUP + ".timer")
+    finally:
+        if not quiet:
+            maintenance_off()           # also after a failure: then the agent must report it
+
+
+def oracle(tool, *args, pdb=None, text="", timeout=120):
+    env = [f"ORACLE_HOME={ORACLE_HOME}", f"ORACLE_SID={ORACLE_SID}", "NLS_LANG=AMERICAN_AMERICA.AL32UTF8"] + ([f"ORACLE_PDB_SID={pdb}"] if pdb else [])
+    return run("runuser", "-u", "oracle", "--", "env", "-C", "/", *env, f"{ORACLE_HOME}/bin/{tool}", *args, text=text, timeout=timeout)
+
+
+def sql(text, pdb=None, timeout=120):
+    """Only the fixed statements in this file ever get here."""
+    return oracle("sqlplus", "-s", "-L", "/", "as", "sysdba", pdb=pdb, timeout=timeout,
+                  text="whenever sqlerror exit failure\nset pages 0 lines 200 feedback off heading off trimspool on\n" + text + "\nexit\n")
+
+
+HEALTH = f"""select 'version='||version_full from v$instance;
+select 'size='||to_char(nvl(sum(bytes),0)/1073741824,'fm9990.0') from cdb_segments where con_id>2;
+select 'fullest='||to_char(round(max(used_percent)),'fm990') from cdb_tablespace_usage_metrics;
+select 'broken='||count(*) from cdb_objects where owner='{DB_SCHEMA}' and status='INVALID';
+select 'blocked='||count(*) from v$session where blocking_session is not null;"""
+
+
+def check_database():
+    found = dict(re.findall(r"^(\w+)=([\d.]+)$", sql(HEALTH), re.M))
+    if set(found) != {"version", "size", "fullest", "broken", "blocked"}:
+        raise StepFailed("the database gave an incomplete answer")
+    size, full, broken, blocked = float(found["size"]), int(found["fullest"]), int(found["broken"]), int(found["blocked"])
+    problems = [text for bad, text in ((size > DB_LIMIT_GB * .8, "it is close to its size limit"), (full > 85, "a storage area is nearly full"),
+                                       (broken, "some objects are broken, Tune database can repair them"), (blocked, "sessions are blocking each other")) if bad]
+    return (f"{'Needs attention: ' + '; '.join(problems) if problems else 'Healthy'}. Oracle {found['version']}, {size} of {DB_LIMIT_GB} GB used, "
+            f"fullest storage area {full}%, broken objects {broken}, blocked sessions {blocked}.")
+
+
+def tune_database():
+    for env in policy.ENVS:
+        sql(f"begin dbms_stats.gather_schema_stats('{DB_SCHEMA}'); dbms_utility.compile_schema('{DB_SCHEMA}', compile_all => false); end;\n/",
+            pdb=PDB[env], timeout=900)
+    return "Statistics are fresh in production and dev."
+
+
+def test_backup(env):
+    run(BACKUP_TOOL, "test", env, timeout=1800)
+    return "The newest backup restores without errors. The temporary copy was removed."
+
+
+def clean_database_logs():
+    home = pathlib.Path(DB_ALERT_LOG).parent.parent                # .../diag/rdbms/NAME/SID
+    size = lambda: sum(f.stat().st_size for f in home.rglob("*") if f.is_file())  # noqa: E731
+    before = size()
+    out = oracle("adrci", f"exec=set base {home.parents[3]}; set homepath {home.relative_to(home.parents[3])}; purge -age {LOG_DAYS * 1440}", timeout=600)
+    if "DIA-" in out:
+        raise StepFailed("Oracle's log tool reported an error")
+    return f"Freed {max(0, before - size()) // 1_000_000} MB. Files from the last {LOG_DAYS} days were kept."
+
+
+def update_system():
+    backup_now()                        # stops here if the backup fails
+    run("apt-get", "update", "-q", timeout=180)
+    names = re.findall(r"^Inst (\S+)", run("apt-get", "-s", "upgrade", timeout=120), re.M)
+    chosen = [n for n in names if PACKAGE.fullmatch(n) and not NOT_PATCHED.search(n)]
+    if chosen:
+        run("apt-get", "install", "-y", "-q", "--only-upgrade", "--no-remove", "-o", "Dpkg::Options::=--force-confold", *chosen, timeout=1800)
+    restart = " The server needs a planned restart to finish." if REBOOT_FLAG.exists() else ""
+    left = f" {len(names) - len(chosen)} left for a person." if len(names) > len(chosen) else ""
+    return f"Backup made. {len(chosen)} package{'' if len(chosen) == 1 else 's'} updated.{left}{restart}"
+
+
 def update_tools():
     run("apt-get", "update", "-q", timeout=180)
     run("apt-get", "install", "-y", "-q", "--only-upgrade", "-o", "Dpkg::Options::=--force-confold",
@@ -340,10 +437,10 @@ def work(job_id, name, params, by):
         # Set before a stop and cleared after a start, so the agent never "repairs" planned work.
         if name.startswith("stop_"):
             maintenance_on()
-        STEPS[name](**params)
+        result = STEPS[name](**params)
         if name == "start_all":
             maintenance_off()
-        ok, message = True, "Finished."
+        ok, message = True, result or "Finished."
     except (StepFailed, subprocess.TimeoutExpired, OSError, ValueError) as e:
         ok, message = False, str(e)[:400]
     seconds = round(time.time() - started, 1)
