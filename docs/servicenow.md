@@ -26,7 +26,8 @@ The problem record stays open on purpose: a person must finish the corrective ac
 
 The login is kept in `/etc/sre-agent/servicenow.env`, readable by root only.
 
-The **Incidents** page in the console then shows **Connected** and the ServiceNow numbers.
+The **Incidents** page in the console then shows **Connected**. The ServiceNow numbers there and under **Tickets** open the matching record.
+The public demo does not show them.
 
 ## Settings
 

@@ -92,7 +92,7 @@ def test_public_snapshot_holds_only_named_fields(console, tmp_path):
     snap = json.loads(text)
     assert snap["found"][0]["kind"] == "database_down"
     assert all(i["report"]["evidence"] == [] for i in snap["incidents"])
-    for private in ("OracleDown", "alerts", "hours_since_backup", "disk_percent", "verdicts", "job", "message", "minutes_since_release"):
+    for private in ("OracleDown", "servicenow", "service-now", "alerts", "hours_since_backup", "disk_percent", "verdicts", "job", "message", "minutes_since_release"):
         assert private not in text
 
 

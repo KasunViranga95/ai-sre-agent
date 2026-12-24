@@ -73,7 +73,7 @@ class ServiceNow:
             **({"assignment_group": self.group} if self.group else {})})
         if not isinstance(r, dict) or not re.fullmatch(r"[0-9a-f]{32}", str(r.get("sys_id"))):
             raise SyncError("ServiceNow did not return a ticket")
-        return {"sys_id": r["sys_id"], "number": str(r.get("number", ""))[:40]}
+        return {"sys_id": r["sys_id"], "number": str(r.get("number", ""))[:40], "url": f"{self.instance}/{table}.do?sys_id={r['sys_id']}"}
 
     def _event(self, view, severity):
         t = view["tickets"]

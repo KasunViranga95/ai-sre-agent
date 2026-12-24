@@ -53,7 +53,7 @@ def describe(incident: dict) -> dict:
     advice = incident["ai"] if incident["ai"] and incident["ai"]["action"] else incident["rule"]
     return {k: incident[k] for k in ("id", "opened", "resolved", "rule", "ai")} | {
         "tickets": tickets.describe(incident, phase(incident)),
-        "servicenow": {k: incident["sn"][k]["number"] for k in ("incident", "problem") if k in incident["sn"]},
+        "servicenow": {k: {x: incident["sn"][k][x] for x in ("number", "url")} for k in ("incident", "problem") if k in incident["sn"]},
         "phase": phase(incident), "workaround": report.workaround(advice),
         "report": report.build(incident), "public_report": report.build(incident, public=True)}
 

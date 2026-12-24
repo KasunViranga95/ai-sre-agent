@@ -23,6 +23,8 @@ const p = (text, className = "") => el("p", { textContent: text, className });
 const h2 = (text) => el("h2", { textContent: text });
 const badge = (tone, text) => el("span", { className: "badge " + tone }, el("span", { className: "dot" }), text);
 const btn = (text, onclick, className = "") => el("button", { type: "button", textContent: text, onclick, className });
+// Links to the real ServiceNow records. Only the private console gets this data.
+const snLinks = (i, ...kinds) => kinds.map((k) => i.servicenow?.[k]).filter(Boolean).map((r) => el("a", { className: "sn", href: r.url, target: "_blank", rel: "noopener noreferrer", textContent: `ServiceNow ${r.number}` }));
 const list = (items) => el("ul", {}, items.map((t) => el("li", { textContent: t })));
 const when = (t) => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -128,7 +130,7 @@ function incidentCard(i, compact) {
   const [t, text] = PHASE[i.phase], live = !i.resolved;
   return el("article", { className: `card incident ${i.resolved ? "done" : t === "warn" ? "warn" : "open"}` },
     el("div", { className: "row" }, el("h3", { className: "grow", textContent: i.rule.title }), badge(t, text)),
-    p([i.tickets.incident, i.tickets.problem, "Priority " + i.tickets.priority, i.servicenow?.incident && `ServiceNow ${i.servicenow.incident}, ${i.servicenow.problem}`].filter(Boolean).join(" · "), "small-text"),
+    p([i.tickets.incident, i.tickets.problem, "Priority " + i.tickets.priority].join(" · "), "small-text"), el("div", { className: "row" }, snLinks(i, "incident", "problem")),
     p(`${when(i.opened)} · ${i.resolved ? "lasted " + span(i.resolved - i.opened) : "open for " + span(Date.now() / 1000 - i.opened)}`, "quiet small-text"),
     p((i.ai ?? i.rule).summary), live && steps(i.phase), live && !compact && planBox(i.workaround, i.phase, startButton(i)),
     el("div", { className: "row" }, btn(live ? "View report so far" : "View report and root cause", () => showReport(i.report, `/api/incidents/${i.id}/report.pdf`), "plain small")));
@@ -177,13 +179,13 @@ const pages = {
     const all = view.incidents, sn = view.servicenow, tone = (p) => p[0] < 3 ? "bad" : p[0] === "3" ? "warn" : "";
     const count = (label, n) => el("div", { className: "card" }, el("p", { className: "label", textContent: label }), el("p", { className: "big", textContent: n }));
     const table = (title, head, rows) => [h2(`${title} (${rows.length})`), rows.length ? el("div", { className: "card scroll", tabIndex: 0, role: "region", ariaLabel: title }, el("table", {},
-      el("thead", {}, el("tr", {}, head.map((x) => el("th", { textContent: x, scope: "col" })))), el("tbody", {}, rows.map((r) => el("tr", {}, r.map((c) => el("td", {}, c))))))) : el("div", { className: "card" }, p("None yet."))];
+      el("thead", {}, el("tr", {}, head.map((x) => el("th", { textContent: x, scope: "col" })))), el("tbody", {}, rows.map((r) => el("tr", {}, r.map((c) => el("td", {}, ...[c].flat()))))))) : el("div", { className: "card" }, p("None yet."))];
     const link = (text, i) => btn(text, () => showReport(i.report, `/api/incidents/${i.id}/report.pdf`), "link");
     const problems = [...new Map(all.map((i) => [i.tickets.problem, i])).keys()].map((n) => all.filter((i) => i.tickets.problem === n));
     return [el("h1", { textContent: "Tickets" }), p(sn?.enabled ? "The agent's tickets. They are also copied to ServiceNow." : "The agent's own tickets, organised like an IT service desk. This is not ServiceNow, which can be connected.", "quiet"),
       el("div", { className: "counts" }, count("Open incidents", openIncidents().length), count("Resolved incidents", all.length - openIncidents().length), count("Problem records", problems.length)),
-      table("Incidents", ["Number", "Priority", "State", "Description", "Service", "Opened", "Time to restore", "Problem"], all.map((i) => [link(i.tickets.incident, i), badge(tone(i.tickets.priority), i.tickets.priority), badge(i.resolved ? "good" : "bad", i.tickets.state), i.rule.title, i.tickets.service, when(i.opened), i.report.metrics.restore === null ? "Still open" : span(i.report.metrics.restore), i.tickets.problem])),
-      table("Problems", ["Number", "Description", "Root cause", "Confidence", "State", "Incidents"], problems.map((g) => [link(g[0].tickets.problem, g[0]), g[0].rule.title, g[0].report.cause, g[0].report.confidence, g[0].tickets.problem_state, g.map((i) => i.tickets.incident).join(", ")])),
+      table("Incidents", ["Number", "Priority", "State", "Description", "Service", "Opened", "Time to restore", "Problem"], all.map((i) => [[link(i.tickets.incident, i), ...snLinks(i, "incident")], badge(tone(i.tickets.priority), i.tickets.priority), badge(i.resolved ? "good" : "bad", i.tickets.state), i.rule.title, i.tickets.service, when(i.opened), i.report.metrics.restore === null ? "Still open" : span(i.report.metrics.restore), i.tickets.problem])),
+      table("Problems", ["Number", "Description", "Root cause", "Confidence", "State", "Incidents"], problems.map((g) => [[link(g[0].tickets.problem, g[0]), ...snLinks(g.find((i) => i.servicenow?.problem) ?? g[0], "problem")], g[0].rule.title, g[0].report.cause, g[0].report.confidence, g[0].tickets.problem_state, g.map((i) => i.tickets.incident).join(", ")])),
       table("Alerts", ["Number", "Alert", "Category", "Detected", "State", "Incident"], all.map((i) => [link(i.tickets.alert, i), i.rule.title, i.tickets.category, when(i.opened), i.resolved ? "Cleared" : "Active", i.tickets.incident]))];
   },
   Activity() {

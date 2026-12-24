@@ -78,7 +78,10 @@ def test_life_of_a_ticket(tmp_path):
     go(link, s)
     inc, prb = fake.tables["incident"][0], fake.tables["problem"][0]
     assert inc["problem_id"] == prb["sys_id"] and inc["state"] == "1" and len(inc["notes"]) == 1 and link.error == ""
-    assert console.describe(s.get(1))["servicenow"] == {"incident": "X1", "problem": "X1"}
+    shown = console.describe(s.get(1))["servicenow"]
+    assert {k: v["number"] for k, v in shown.items()} == {"incident": "X1", "problem": "X1"}
+    assert shown["incident"]["url"] == f"https://dev12345.service-now.com/incident.do?sys_id={inc['sys_id']}"
+    assert shown["problem"]["url"] == f"https://dev12345.service-now.com/problem.do?sys_id={prb['sys_id']}"
     finish(s)
     go(link, s)
     assert inc["state"] == "6" and inc["close_code"] == "Solution provided" and "Root cause" in inc["close_notes"] and prb["cause_notes"]
