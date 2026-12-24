@@ -1,0 +1,191 @@
+"""Private console and watch loop. Listens on the VPN address only."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import pathlib
+import socket
+import threading
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from . import policy
+from .diagnose import Claude, by_rules
+from .facts import Facts, collect
+from .store import Store
+from .web import check_password, make_app
+
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+log = logging.getLogger("sre-agent")
+DATA = pathlib.Path(os.environ.get("DATA_DIR", "/data"))
+RUNNER = os.environ.get("RUNNER_SOCKET", "/run/sre-runner/runner.sock")
+USERS = pathlib.Path(os.environ.get("USERS_FILE", "/config/users.json"))
+EVERY = 30
+NO_USER = "00" * 16 + ":" + "00" * 64      # checked for unknown names, so that timing does not reveal them
+
+
+def runner(**msg) -> dict:
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(45)
+            s.connect(RUNNER)
+            s.sendall(json.dumps(msg).encode() + b"\n")
+            return json.loads(s.makefile().readline())
+    except (OSError, ValueError):
+        return {"ok": False, "message": "The runner is not answering."}
+
+
+def public_view(view: dict) -> dict:
+    """Copy only named fields. New data stays private until someone adds it here."""
+    f = view["facts"]
+    tidy = lambda x: None if x is None else round(x)       # noqa: E731
+    fixed = ("kind", "env", "title", "summary", "next_step", "action")
+    return {
+        "time": view["time"],
+        "status": {"monitoring_ok": f["monitoring_ok"], "maintenance": f["maintenance"], "database_up": f["database_up"],
+                   "cpu_percent": tidy(f["cpu_percent"]), "memory_percent": tidy(f["memory_percent"]), "ai_enabled": view["ai_enabled"],
+                   **{e: {k: f[e][k] for k in ("healthy", "wanted", "ready")} for e in policy.ENVS}},
+        "found": [{k: d[k] for k in fixed} for d in view["found"]],
+        "incidents": [{"id": i["id"], "opened": i["opened"], "resolved": i["resolved"],
+                       "rule": {k: i["rule"][k] for k in fixed}, "ai": None} for i in view["incidents"]],
+        "activity": [{"time": a["time"], "event": a["event"], "title": a["title"], "ok": a["ok"]} for a in view["activity"]],
+    }
+
+
+class Watcher:
+    def __init__(self, store: Store, claude: Claude):
+        self.store, self.claude = store, claude
+        self.view: dict = {}
+        self.facts = Facts(monitoring_ok=False)
+        self.lock = threading.Lock()
+
+    def refresh(self):
+        with self.lock:
+            r = runner(op="state")
+            state = r.get("state") or {}
+            self.facts = collect(maintenance=bool(state.get("maintenance")))
+            found = by_rules(self.facts)
+            opened = self.store.update(found)
+            activity = [{"time": a["time"], "event": a["event"], "ok": a.get("ok"), "by": a.get("by"), "message": a.get("message"),
+                         "seconds": a.get("seconds"), "params": a.get("params"),
+                         "title": policy.ACTIONS[a["action"]].title if a["action"] in policy.ACTIONS else "Unknown action"}
+                        for a in reversed(r.get("history") or [])]
+            self.view = {
+                "time": time.time(), "facts": self.facts.model_dump(), "found": [d.model_dump() for d in found],
+                "incidents": self.store.latest(), "activity": activity, "ai_enabled": self.claude.enabled,
+                "job": r.get("job"), "runner_ok": bool(r.get("ok")), "backup_timer": r.get("backup_timer"),
+                "verdicts": self.verdicts(state) if state else {},
+            }
+            public = DATA / "public"
+            public.mkdir(exist_ok=True)
+            tmp = public / "snapshot.tmp"
+            tmp.write_text(json.dumps(public_view(self.view)))
+            tmp.chmod(0o644)
+            tmp.replace(public / "snapshot.json")
+        for incident_id, d in opened:          # outside the lock: this can take a minute
+            better = self.claude.explain(self.facts, d)
+            if better:
+                self.store.add_ai(incident_id, better)
+
+    @staticmethod
+    def verdicts(state):
+        """For greying out buttons. The runner decides again for itself."""
+        s = policy.State(**{k: v for k, v in state.items() if k in policy.State.__dataclass_fields__})
+        out = {}
+        for a in policy.ACTIONS.values():
+            for env in (policy.ENVS if "env" in a.params else ("",)):
+                params = {"env": env} if env else {}
+                if "replicas" in a.params:
+                    params = {"replicas": 1 if s.replicas.get("prod") != 1 else 2}
+                if "version" in a.params:
+                    params = {"version": "v0.0.0"}
+                v = policy.evaluate(a.name, params, s)
+                out[f"{a.name}:{env}"] = {"allowed": v.allowed, "reason": v.reason}
+        return out
+
+    def loop(self):
+        while True:
+            try:
+                self.refresh()
+            except Exception:                  # the watch loop must outlive any single failure
+                log.exception("Refresh failed")
+            time.sleep(EVERY)
+
+
+def verify(username, password):
+    users = json.loads(USERS.read_text())
+    return check_password(password, users.get(username, NO_USER)) and username in users
+
+
+class ActionRequest(BaseModel):
+    action: str = Field(max_length=40)
+    params: dict[str, str | int] = Field(default_factory=dict, max_length=4)
+    confirm: str = Field(default="", max_length=40)
+    proposed: bool = False
+
+
+class Question(BaseModel):
+    text: str = Field(min_length=2, max_length=500)
+
+
+app, session = make_app(operator=True, hosts=os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1").split(","),
+                        verify=verify, secure_cookie=False)
+watcher: Watcher | None = None
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    global watcher
+    watcher = Watcher(Store(DATA / "agent.db"), Claude())
+    threading.Thread(target=watcher.loop, daemon=True).start()
+    yield
+
+
+app.router.lifespan_context = lifespan
+
+
+def status(_: str = Depends(session)):
+    return watcher.view
+
+
+def act(body: ActionRequest, user: str = Depends(session)):
+    action = policy.ACTIONS.get(body.action)
+    if action and action.causes_outage and body.confirm != "STOP":
+        raise HTTPException(400, "Type STOP to confirm.")
+    by = "agent proposal, approved by operator" if body.proposed else "operator"
+    log.info("%s asked for %s", user, body.action if action else "an unknown action")
+    result = runner(op="run", action=body.action, params=body.params, by=by)
+    if not result.get("ok"):
+        raise HTTPException(409, result.get("message", "Refused."))
+    return result
+
+
+def job(_: str = Depends(session)):
+    return runner(op="state").get("job") or {}
+
+
+def refresh(_: str = Depends(session)):
+    watcher.refresh()
+    return watcher.view
+
+
+def ask(body: Question, _: str = Depends(session)):
+    if not watcher.claude.enabled:
+        raise HTTPException(503, "Questions need a Claude API key on the server. The buttons work without one.")
+    d = watcher.claude.answer(watcher.facts, body.text)
+    if d is None:
+        raise HTTPException(502, "Claude did not give a usable answer. Nothing was changed.")
+    return {**d.model_dump(), "params": d.params()}
+
+
+static = app.router.routes.pop()               # keep the static files last: they match every path
+app.get("/api/status")(status)
+app.get("/api/job")(job)
+app.post("/api/actions")(act)
+app.post("/api/refresh")(refresh)
+app.post("/api/ask")(ask)
+app.router.routes.append(static)

@@ -1,0 +1,14 @@
+# Public site. Only the read-only viewer is reachable from here.
+sre.example.com {
+	encode gzip
+	request_body {
+		max_size 16KB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy 172.30.96.2:8096 {
+		header_up X-Real-IP {remote_host}
+	}
+}

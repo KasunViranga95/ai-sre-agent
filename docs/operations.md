@@ -1,0 +1,78 @@
+# Operations
+
+![The operator console](img/console.png)
+
+*Console shown with test data.*
+
+## Install
+
+You need: Docker with Compose, systemd, k3s, Prometheus and Alertmanager on localhost, a private (VPN) address, and Caddy.
+
+```bash
+sudo CONSOLE_ADDRESS=10.0.0.1 PUBLIC_HOST=sre.example.com deploy/install.sh
+```
+
+Then add [`deploy/Caddyfile.example`](../deploy/Caddyfile.example) to your Caddy configuration. If Caddy runs in Docker,
+connect it to the viewer's network, and do so again whenever that container is recreated:
+
+```bash
+docker network connect --ip 172.30.96.3 sre-public YOUR_CADDY_CONTAINER
+```
+
+Running `deploy/install.sh` again installs an update and keeps the settings.
+
+## Sign in to the console
+
+Open `http://CONSOLE_ADDRESS:8095` on the VPN. The name is `admin`. Read the first password on the server:
+
+```bash
+sudo cat /etc/sre-agent/admin-password.txt
+```
+
+## Connect Claude (optional)
+
+Create `/etc/sre-agent/claude.env` on the server with one line, `ANTHROPIC_API_KEY=...`. Limit who can read it and restart the console:
+
+```bash
+sudo chmod 600 /etc/sre-agent/claude.env && sudo docker compose --env-file /etc/sre-agent/compose.env -f /opt/sre-runner/compose.yml up -d --force-recreate console
+```
+
+## Allow releases (optional)
+
+**Release a version** starts a GitHub Actions workflow, which has its own checks. Set `RELEASE_REPO=owner/name` in
+`/etc/sre-agent/runner.env`. Put a fine-grained token for that one repository, with only **Actions: read and write**, in
+`/etc/sre-agent/github-token`, readable by root only. Then restart `sre-runner`.
+
+"Done" means GitHub accepted the request. Follow the release itself in GitHub Actions.
+
+## Settings for the runner
+
+In `/etc/sre-agent/runner.env`:
+
+| Setting | Default | |
+|---|---|---|
+| `APP_DEPLOYMENT` | `tasks-app` | Kubernetes deployment |
+| `NS_PROD`, `NS_DEV` | `tasks`, `tasks-dev` | Namespaces |
+| `DB_UNIT`, `DB_PORT` | `oracle-free.service`, `1539` | Database service and port |
+| `BACKUP_UNIT` | `erp-backup` | Backup service and timer |
+
+## Look for problems
+
+| Question | Command |
+|---|---|
+| Is the runner working? | `systemctl status sre-runner` |
+| What did it do? | `sudo tail /var/lib/sre-runner/audit.jsonl` |
+| Is the console working? | `sudo docker logs --tail 50 sre-console` |
+| Is the public site working? | `sudo docker logs --tail 50 sre-viewer` |
+
+## Remove
+
+```bash
+sudo docker compose --env-file /etc/sre-agent/compose.env -f /opt/sre-runner/compose.yml down
+```
+
+```bash
+sudo systemctl disable --now sre-runner
+```
+
+Then remove the site from Caddy. Settings stay in `/etc/sre-agent`, history in `/var/lib/sre-agent` and `/var/lib/sre-runner`.

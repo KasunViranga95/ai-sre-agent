@@ -1,0 +1,14 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -f deploy/Dockerfile --target test -t ai-sre-agent:test .
+      - run: docker run --rm --network none ai-sre-agent:test
+      - run: bash -n deploy/install.sh

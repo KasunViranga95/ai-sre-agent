@@ -1,0 +1,22 @@
+[Unit]
+Description=SRE runner: runs a fixed list of actions for the AI SRE agent
+After=network-online.target k3s.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/sre-runner/sre_runner.py
+EnvironmentFile=-/etc/sre-agent/runner.env
+RuntimeDirectory=sre-runner
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=5
+# A running action (for example a clean database stop) must not be cut off by a restart of this service.
+KillMode=mixed
+TimeoutStopSec=600
+PrivateTmp=yes
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

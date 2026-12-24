@@ -1,0 +1,43 @@
+# Two containers from one image. Settings come from /etc/sre-agent/compose.env (see docs/operations.md).
+name: sre-agent
+x-locked: &locked
+  image: ai-sre-agent:local
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=16m"]
+  pids_limit: 64
+  logging: { driver: json-file, options: { max-size: 5m, max-file: "2" } }
+
+services:
+  console:                       # private: VPN address only, can ask the runner to act
+    <<: *locked
+    container_name: sre-console
+    network_mode: host           # to reach Prometheus and Alertmanager on localhost
+    user: "${AGENT_UID}:${AGENT_GID}"
+    mem_limit: 256m
+    environment: { ALLOWED_HOSTS: "${CONSOLE_ADDRESS}" }
+    env_file: [{ path: /etc/sre-agent/claude.env, required: false }]
+    volumes:
+      - /var/lib/sre-agent:/data
+      - /etc/sre-agent/users.json:/config/users.json:ro
+      - /run/sre-runner:/run/sre-runner
+    command: uvicorn sre_agent.console:app --host ${CONSOLE_ADDRESS} --port 8095 --no-server-header --no-access-log
+
+  viewer:                        # public: read-only, no internet access, no runner socket, no keys
+    <<: *locked
+    container_name: sre-viewer
+    networks: { public: { ipv4_address: 172.30.96.2 } }
+    user: "65534:65534"
+    mem_limit: 128m
+    cpus: 0.5
+    environment: { ALLOWED_HOSTS: "${PUBLIC_HOST},127.0.0.1" }
+    volumes: ["/var/lib/sre-agent/public:/public:ro"]
+    command: uvicorn sre_agent.viewer:app --host 0.0.0.0 --port 8096 --no-server-header --no-access-log --limit-concurrency 60
+
+networks:
+  public:
+    name: sre-public
+    internal: true               # no route to the internet
+    ipam: { config: [{ subnet: 172.30.96.0/28 }] }

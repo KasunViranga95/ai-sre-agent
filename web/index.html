@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="An AI SRE agent that watches an application and its database, explains problems and proposes safe actions.">
+<title>AI SRE Agent</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>AI SRE Agent</h1>
+  <span id="mode" class="tag"></span>
+  <span class="space"></span>
+  <span id="fresh" class="quiet"></span>
+  <button id="logout" class="plain" hidden>Sign out</button>
+</header>
+<main id="main" aria-live="polite"><p class="quiet">Loading…</p></main>
+<dialog id="dialog"></dialog>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

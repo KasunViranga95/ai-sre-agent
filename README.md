@@ -1,0 +1,95 @@
+# AI SRE Agent
+
+[![CI](https://github.com/KasunViranga95/ai-sre-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/KasunViranga95/ai-sre-agent/actions/workflows/ci.yml)
+
+An agent that watches a real application and its database, finds the root cause of problems, and can start,
+stop, restart, scale and update them. **The LLM proposes, ordinary code decides, a person approves.**
+
+It runs against a live system: a Spring Boot ERP on Kubernetes (k3s) with an Oracle database.
+
+## Try it
+
+**[Open the live demo](https://sre.207-11-162-46.sslip.io)** and sign in with either read-only account:
+
+| Name | Password |
+|---|---|
+| `demo` | `demo-readonly` |
+| `recruiter` | `recruiter-readonly` |
+
+Then open **Try the safety gate** and try to make the agent do something dangerous. The demo shows the real
+system's status, and nothing on it can change that system.
+
+![The safety gate refusing "delete the database"](docs/img/safety-gate.png)
+
+## What it does
+
+| | |
+|---|---|
+| **Monitor** | Reads Prometheus and Alertmanager every 30 seconds, including alerts that are muted because their cause is already firing |
+| **Diagnose** | Fixed rules find the root cause. Claude explains it in more depth and answers questions, if an API key is set |
+| **Start, stop, restart, scale** | Application and database, in a safe order: the database never stops under a running app |
+| **Update** | Releases app versions that already passed the dev environment, and updates two monitoring packages |
+| **Record** | Keeps every incident, action and refusal |
+
+## How it stays safe
+
+```mermaid
+flowchart LR
+  M[Prometheus and Alertmanager] --> C
+  subgraph Private, VPN only
+    C[Console: rules and Claude] -->|action name only| R[Runner: policy gate]
+  end
+  O[Operator] -->|approves| C
+  R -->|fixed commands| S[App and database]
+  C -->|selected status fields| F[(Snapshot file)]
+  subgraph Public
+    V[Viewer: read-only, no internet access]
+  end
+  F --> V
+  P[Demo visitor] --> V
+```
+
+- **No free-form commands.** The model can only name one of 13 actions. It never writes shell or SQL.
+- **The gate does not trust the caller.** The privileged runner measures the real state itself, then applies the
+  [policy](sre_agent/policy.py): limits, order, free memory, running backups and releases, and a kill switch.
+- **Every change needs a person.** Stops also need a typed confirmation.
+- **The public demo cannot act.** It is a separate container with no route to the internet, the console or the
+  runner. It sees one file with selected fields.
+- **It works without the LLM.** If Claude is unavailable or gives an unusable answer, the rules' diagnosis stands.
+
+More in [Security](docs/security.md) and [Architecture](docs/architecture.md).
+
+## Built with
+
+Python 3.12, FastAPI, the Anthropic SDK (Claude Opus 5.6 with structured outputs), SQLite, Docker, systemd, Caddy,
+Prometheus, and plain JavaScript with a strict content security policy.
+
+## Run the tests
+
+You need Docker.
+
+```bash
+docker build -f deploy/Dockerfile --target test -t ai-sre-agent:test . && docker run --rm ai-sre-agent:test
+```
+
+The 79 tests cover the policy, attack attempts, forged sessions, unusable model answers, and the order of start and stop steps.
+
+## Try it on your computer
+
+This starts the public viewer without any server behind it. The safety gate works fully; the status page stays empty.
+
+```bash
+docker build -f deploy/Dockerfile --target app -t ai-sre-agent:local . && docker run --rm -p 127.0.0.1:8096:8096 -e INSECURE_COOKIE=1 ai-sre-agent:local uvicorn sre_agent.viewer:app --host 0.0.0.0 --port 8096
+```
+
+Open <http://localhost:8096>. To install it on a server, see [Operations](docs/operations.md).
+
+## Limits
+
+- Built for one server and one application. Names and ports are settings, but the rules assume this layout.
+- It never repairs anything by itself. That is deliberate: there is one database and no standby.
+- It reads metrics, not logs, so some causes need a person to look further.
+
+## License
+
+[MIT](LICENSE)
